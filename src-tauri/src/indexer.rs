@@ -1,19 +1,23 @@
 use crate::db::Database;
-use walkdir::WalkDir;
-use std::path::Path;
-use uuid::Uuid;
-use rusqlite::params;
 use chrono::{DateTime, Utc};
-use tauri::{AppHandle, Emitter};
-use serde::Serialize;
 use mime_guess::from_path;
+use rusqlite::params;
+use serde::Serialize;
+use std::path::Path;
+use tauri::{AppHandle, Emitter};
+use uuid::Uuid;
+use walkdir::WalkDir;
 
 #[derive(Clone, Serialize)]
 struct IndexProgressPayload {
     count: usize,
 }
 
-pub fn perform_initial_index(app: &AppHandle, vault_path: &Path, db: &mut Database) -> rusqlite::Result<()> {
+pub fn perform_initial_index(
+    app: &AppHandle,
+    vault_path: &Path,
+    db: &mut Database,
+) -> rusqlite::Result<()> {
     let tx = db.conn.transaction()?;
 
     let mut stmt = tx.prepare(
@@ -38,14 +42,17 @@ pub fn perform_initial_index(app: &AppHandle, vault_path: &Path, db: &mut Databa
     let mut count = 0;
     for entry in WalkDir::new(vault_path).into_iter().filter_map(|e| e.ok()) {
         let path = entry.path();
-        
+
         // Skip .mujeos and .git folders
-        if path.components().any(|c| c.as_os_str() == ".mujeos" || c.as_os_str() == ".git") {
+        if path
+            .components()
+            .any(|c| c.as_os_str() == ".mujeos" || c.as_os_str() == ".git")
+        {
             continue;
         }
 
         let is_dir = entry.file_type().is_dir();
-        
+
         let relative_path = match path.strip_prefix(vault_path) {
             Ok(p) => p.to_string_lossy().to_string(),
             Err(_) => continue,
@@ -55,15 +62,22 @@ pub fn perform_initial_index(app: &AppHandle, vault_path: &Path, db: &mut Databa
             continue; // Skip the root vault directory itself
         }
 
-        let filename = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let filename = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
         let extension = path.extension().map(|e| e.to_string_lossy().to_string());
-        
+
         let metadata = entry.metadata().ok();
-        
+
         let file_size = metadata.as_ref().map(|m| m.len() as i64).unwrap_or(0);
-        let is_readonly = metadata.as_ref().map(|m| m.permissions().readonly()).unwrap_or(false);
+        let is_readonly = metadata
+            .as_ref()
+            .map(|m| m.permissions().readonly())
+            .unwrap_or(false);
         let is_hidden = filename.starts_with('.');
-        
+
         let mime_type = if is_dir {
             "inode/directory".to_string()
         } else {
@@ -76,7 +90,7 @@ pub fn perform_initial_index(app: &AppHandle, vault_path: &Path, db: &mut Databa
                 datetime.to_rfc3339()
             })
         });
-        
+
         let created_at: Option<String> = metadata.as_ref().and_then(|m| {
             m.created().ok().map(|time| {
                 let datetime: DateTime<Utc> = time.into();
@@ -102,15 +116,15 @@ pub fn perform_initial_index(app: &AppHandle, vault_path: &Path, db: &mut Databa
             is_hidden,
             is_readonly
         ])?;
-        
+
         count += 1;
         if count % 100 == 0 {
             let _ = app.emit("vault:index-progress", IndexProgressPayload { count });
         }
     }
-    
+
     let _ = app.emit("vault:index-progress", IndexProgressPayload { count });
-    
+
     drop(stmt);
     tx.commit()?;
 

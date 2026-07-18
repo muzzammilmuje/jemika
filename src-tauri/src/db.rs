@@ -8,9 +8,9 @@ pub struct Database {
 impl Database {
     pub fn init(vault_path: &Path) -> Result<Self> {
         let db_path = vault_path.join(".mujeos").join("metadata.sqlite");
-        
+
         let conn = Connection::open(&db_path)?;
-        
+
         // Use WAL mode for better concurrency and performance
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
@@ -64,7 +64,7 @@ impl Database {
                  ALTER TABLE files ADD COLUMN mime_type TEXT;
                  ALTER TABLE files ADD COLUMN is_hidden BOOLEAN NOT NULL DEFAULT 0;
                  ALTER TABLE files ADD COLUMN is_readonly BOOLEAN NOT NULL DEFAULT 0;
-                 PRAGMA user_version = 2;"
+                 PRAGMA user_version = 2;",
             )?;
         }
 

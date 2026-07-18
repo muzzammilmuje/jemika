@@ -1,15 +1,15 @@
 use crate::db::Database;
+use chrono::{DateTime, Utc};
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher as NotifyWatcher};
 use rusqlite::params;
-use std::path::{PathBuf};
+use serde::Serialize;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
-use chrono::{DateTime, Utc};
-use serde::Serialize;
 
 #[derive(Clone, Serialize)]
 struct SyncCompletePayload {
@@ -31,7 +31,7 @@ pub fn start_watcher(
     app_handle: AppHandle,
 ) -> rusqlite::Result<VaultWatcher> {
     let (tx, rx): (Sender<Event>, Receiver<Event>) = unbounded();
-    
+
     let mut watcher = RecommendedWatcher::new(
         move |res: notify::Result<Event>| {
             if let Ok(event) = res {
@@ -39,23 +39,26 @@ pub fn start_watcher(
             }
         },
         Config::default(),
-    ).expect("Failed to create watcher");
+    )
+    .expect("Failed to create watcher");
 
-    watcher.watch(&vault_path, RecursiveMode::Recursive).expect("Failed to watch vault path");
+    watcher
+        .watch(&vault_path, RecursiveMode::Recursive)
+        .expect("Failed to watch vault path");
 
     let v_path = vault_path.clone();
 
     thread::spawn(move || {
         let debounce_duration = Duration::from_millis(300);
-        
+
         loop {
             let first_event = match rx.recv() {
                 Ok(e) => e,
                 Err(_) => break, // Channel disconnected
             };
-            
+
             let mut events = vec![first_event];
-            
+
             while let Ok(event) = rx.recv_timeout(debounce_duration) {
                 events.push(event);
             }
@@ -63,7 +66,10 @@ pub fn start_watcher(
             let mut relevant_paths = Vec::new();
             for event in events {
                 for path in event.paths {
-                    if !path.components().any(|c| c.as_os_str() == ".mujeos" || c.as_os_str() == ".git") {
+                    if !path
+                        .components()
+                        .any(|c| c.as_os_str() == ".mujeos" || c.as_os_str() == ".git")
+                    {
                         relevant_paths.push(path);
                     }
                 }
@@ -79,7 +85,7 @@ pub fn start_watcher(
             let mut db_lock = db.lock().unwrap();
             let mut updated_count = 0;
             let mut modified_files = Vec::new();
-            
+
             if let Ok(tx) = db_lock.conn.transaction() {
                 {
                     let mut stmt_insert = tx.prepare(
@@ -92,9 +98,7 @@ pub fn start_watcher(
                             is_directory = excluded.is_directory",
                     ).unwrap();
 
-                    let mut stmt_delete = tx.prepare(
-                        "DELETE FROM files WHERE path = ?1"
-                    ).unwrap();
+                    let mut stmt_delete = tx.prepare("DELETE FROM files WHERE path = ?1").unwrap();
 
                     for path in relevant_paths {
                         let relative_path = match path.strip_prefix(&v_path) {
@@ -108,8 +112,13 @@ pub fn start_watcher(
 
                         if path.exists() {
                             let is_dir = path.is_dir();
-                            let filename = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                            let extension = path.extension().map(|e| e.to_string_lossy().to_string());
+                            let filename = path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_string();
+                            let extension =
+                                path.extension().map(|e| e.to_string_lossy().to_string());
                             let metadata = path.metadata().ok();
                             let last_modified: Option<String> = metadata.and_then(|m| {
                                 m.modified().ok().map(|time| {
@@ -139,8 +148,18 @@ pub fn start_watcher(
                 let _ = tx.commit();
 
                 if updated_count > 0 {
-                    let _ = app_handle.emit("vault:sync-complete", SyncCompletePayload { count: updated_count });
-                    let _ = app_handle.emit("vault:file-modified", FileModifiedPayload { files: modified_files });
+                    let _ = app_handle.emit(
+                        "vault:sync-complete",
+                        SyncCompletePayload {
+                            count: updated_count,
+                        },
+                    );
+                    let _ = app_handle.emit(
+                        "vault:file-modified",
+                        FileModifiedPayload {
+                            files: modified_files,
+                        },
+                    );
                 }
             }; // <-- ADDED SEMICOLON HERE
         }

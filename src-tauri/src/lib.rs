@@ -7,10 +7,10 @@ pub mod watcher;
 use chrono::Utc;
 use db::Database;
 use global_state::{load_global_config, save_global_config, GlobalConfig, RecentVault};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::collections::HashMap;
 use tauri::{AppHandle, Manager};
 use vault::{create_new_vault, open_vault, VaultMetadata};
 use watcher::{start_watcher, VaultWatcher};
@@ -149,11 +149,13 @@ fn build_file_tree(files: Vec<(String, bool)>) -> Vec<FileNode> {
         let mut current = &mut root;
         for (i, part) in parts.iter().enumerate() {
             let is_last = i == parts.len() - 1;
-            
+
             if is_last && !is_dir {
                 current.insert(part.to_string(), Node::File);
             } else {
-                let entry = current.entry(part.to_string()).or_insert_with(|| Node::Directory(HashMap::new()));
+                let entry = current
+                    .entry(part.to_string())
+                    .or_insert_with(|| Node::Directory(HashMap::new()));
                 match entry {
                     Node::Directory(children) => {
                         current = children;
@@ -194,12 +196,10 @@ fn build_file_tree(files: Vec<(String, bool)>) -> Vec<FileNode> {
                 }
             }
         }
-        result.sort_by(|a, b| {
-            match (a.node_type.as_str(), b.node_type.as_str()) {
-                ("directory", "file") => std::cmp::Ordering::Less,
-                ("file", "directory") => std::cmp::Ordering::Greater,
-                _ => a.name.cmp(&b.name),
-            }
+        result.sort_by(|a, b| match (a.node_type.as_str(), b.node_type.as_str()) {
+            ("directory", "file") => std::cmp::Ordering::Less,
+            ("file", "directory") => std::cmp::Ordering::Greater,
+            _ => a.name.cmp(&b.name),
         });
         result
     }
@@ -212,17 +212,20 @@ fn vault_get_files(state: tauri::State<AppState>) -> Result<Vec<FileNode>, Strin
     let db_arc = state.db.lock().unwrap().clone();
     if let Some(db) = db_arc {
         let db_lock = db.lock().unwrap();
-        let mut stmt = db_lock.conn.prepare("SELECT path, is_directory FROM files").map_err(|e| e.to_string())?;
-        
+        let mut stmt = db_lock
+            .conn
+            .prepare("SELECT path, is_directory FROM files")
+            .map_err(|e| e.to_string())?;
+
         let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
-        
+
         let mut flat_files = Vec::new();
         while let Some(row) = rows.next().map_err(|e| e.to_string())? {
             let path: String = row.get(0).map_err(|e| e.to_string())?;
             let is_dir: bool = row.get(1).map_err(|e| e.to_string())?;
             flat_files.push((path, is_dir));
         }
-        
+
         return Ok(build_file_tree(flat_files));
     }
     Err("Database not initialized".to_string())
@@ -267,8 +270,10 @@ fn vault_search(state: tauri::State<AppState>, query: String) -> Result<Vec<File
         let q_exact = query.clone();
         let q_prefix = format!("{}%", query);
 
-        let mut rows = stmt.query(rusqlite::params![q_contains, q_exact, q_prefix]).map_err(|e| e.to_string())?;
-        
+        let mut rows = stmt
+            .query(rusqlite::params![q_contains, q_exact, q_prefix])
+            .map_err(|e| e.to_string())?;
+
         let mut results = Vec::new();
         while let Some(row) = rows.next().map_err(|e| e.to_string())? {
             results.push(FileMetadata {
@@ -301,8 +306,10 @@ fn vault_get_metadata(state: tauri::State<AppState>, path: String) -> Result<Fil
             WHERE path = ?1
         ").map_err(|e| e.to_string())?;
 
-        let mut rows = stmt.query(rusqlite::params![path]).map_err(|e| e.to_string())?;
-        
+        let mut rows = stmt
+            .query(rusqlite::params![path])
+            .map_err(|e| e.to_string())?;
+
         if let Some(row) = rows.next().map_err(|e| e.to_string())? {
             return Ok(FileMetadata {
                 id: row.get(0).unwrap_or_default(),
@@ -329,11 +336,16 @@ fn vault_get_file(path: String) -> Result<Vec<u8>, String> {
 }
 
 #[tauri::command(rename = "vault.reindex")]
-fn vault_reindex(app: AppHandle, state: tauri::State<AppState>, path: String) -> Result<(), String> {
+fn vault_reindex(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    path: String,
+) -> Result<(), String> {
     let db_arc = state.db.lock().unwrap().clone();
     if let Some(db_arc) = db_arc {
         let mut db = db_arc.lock().unwrap();
-        indexer::perform_initial_index(&app, Path::new(&path), &mut db).map_err(|e| e.to_string())?;
+        indexer::perform_initial_index(&app, Path::new(&path), &mut db)
+            .map_err(|e| e.to_string())?;
         return Ok(());
     }
     Err("Database not initialized".to_string())

@@ -33,7 +33,10 @@ impl Default for GlobalConfig {
 }
 
 pub fn get_config_path(app: &AppHandle) -> PathBuf {
-    let mut path = app.path().app_config_dir().expect("Failed to get app config dir");
+    let mut path = app
+        .path()
+        .app_config_dir()
+        .expect("Failed to get app config dir");
     fs::create_dir_all(&path).expect("Failed to create app config dir");
     path.push("config.json");
     path
