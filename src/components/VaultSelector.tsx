@@ -9,7 +9,7 @@ export const VaultSelector: React.FC = () => {
         loadInitialState();
     }, []);
 
-    const getVaultIcon = (name: string, path: string) => {
+    const getVaultIcon = (path: string) => {
         if (path.toLowerCase().includes('icloud')) return <Cloud className="w-5 h-5 text-blue-400" />;
         return <HardDrive className="w-5 h-5 text-gray-400" />;
     };
@@ -42,7 +42,7 @@ export const VaultSelector: React.FC = () => {
                     
                     <div className="space-y-4 text-center">
                         <h1 className="text-5xl font-extrabold tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-emerald-400">
-                            Welcome to MujeOS
+                            Welcome to ZeeVault
                         </h1>
                         <p className="text-lg text-gray-400">
                             Your modular, AI-powered engineering knowledge operating system.
@@ -107,7 +107,7 @@ export const VaultSelector: React.FC = () => {
                                             className="w-full flex items-center gap-4 p-4 rounded-xl bg-white/5 border border-white/10 hover:bg-white/10 transition-all duration-200 text-left disabled:opacity-50"
                                         >
                                             <div className="p-2 rounded-lg bg-white/5">
-                                                {getVaultIcon(vault.name, vault.path)}
+                                                {getVaultIcon(vault.path)}
                                             </div>
                                             <div className="flex-1 min-w-0">
                                                 <h3 className="font-medium text-gray-200 truncate">{vault.name}</h3>

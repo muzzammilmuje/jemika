@@ -6,6 +6,7 @@ use rusqlite::params;
 use chrono::{DateTime, Utc};
 use tauri::{AppHandle, Emitter};
 use serde::Serialize;
+use mime_guess::from_path;
 
 #[derive(Clone, Serialize)]
 struct IndexProgressPayload {
@@ -16,13 +17,22 @@ pub fn perform_initial_index(app: &AppHandle, vault_path: &Path, db: &mut Databa
     let tx = db.conn.transaction()?;
 
     let mut stmt = tx.prepare(
-        "INSERT INTO files (id, path, filename, extension, last_modified, is_directory)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO files (
+            id, path, filename, extension, last_modified, is_directory,
+            file_size, created_at, modified_at, mime_type, is_hidden, is_readonly
+         )
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT(path) DO UPDATE SET 
             filename = excluded.filename,
             extension = excluded.extension,
             last_modified = excluded.last_modified,
-            is_directory = excluded.is_directory",
+            is_directory = excluded.is_directory,
+            file_size = excluded.file_size,
+            created_at = excluded.created_at,
+            modified_at = excluded.modified_at,
+            mime_type = excluded.mime_type,
+            is_hidden = excluded.is_hidden,
+            is_readonly = excluded.is_readonly",
     )?;
 
     let mut count = 0;
@@ -49,12 +59,32 @@ pub fn perform_initial_index(app: &AppHandle, vault_path: &Path, db: &mut Databa
         let extension = path.extension().map(|e| e.to_string_lossy().to_string());
         
         let metadata = entry.metadata().ok();
-        let last_modified: Option<String> = metadata.and_then(|m| {
+        
+        let file_size = metadata.as_ref().map(|m| m.len() as i64).unwrap_or(0);
+        let is_readonly = metadata.as_ref().map(|m| m.permissions().readonly()).unwrap_or(false);
+        let is_hidden = filename.starts_with('.');
+        
+        let mime_type = if is_dir {
+            "inode/directory".to_string()
+        } else {
+            from_path(&path).first_or_octet_stream().to_string()
+        };
+
+        let last_modified: Option<String> = metadata.as_ref().and_then(|m| {
             m.modified().ok().map(|time| {
                 let datetime: DateTime<Utc> = time.into();
                 datetime.to_rfc3339()
             })
         });
+        
+        let created_at: Option<String> = metadata.as_ref().and_then(|m| {
+            m.created().ok().map(|time| {
+                let datetime: DateTime<Utc> = time.into();
+                datetime.to_rfc3339()
+            })
+        });
+
+        let modified_at = last_modified.clone(); // Alias
 
         let id = Uuid::new_v4().to_string();
 
@@ -64,7 +94,13 @@ pub fn perform_initial_index(app: &AppHandle, vault_path: &Path, db: &mut Databa
             filename,
             extension,
             last_modified,
-            is_dir
+            is_dir,
+            file_size,
+            created_at,
+            modified_at,
+            mime_type,
+            is_hidden,
+            is_readonly
         ])?;
         
         count += 1;

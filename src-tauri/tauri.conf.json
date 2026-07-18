@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "mujeos",
-  "version": "0.1.0",
-  "identifier": "com.mujeos.dev",
+  "productName": "ZeeVault",
+  "version": "0.2.1-alpha",
+  "identifier": "com.zeevault.dev",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "mujeos",
+        "title": "ZeeVault",
         "width": 800,
         "height": 600
       }

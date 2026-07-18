@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import { useEffect } from 'react';
 import "./App.css";
 import { PanelFactory } from "./components/layout/PanelFactory";
 import { VaultSelector } from "./components/VaultSelector";

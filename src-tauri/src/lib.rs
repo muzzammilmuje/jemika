@@ -228,6 +228,117 @@ fn vault_get_files(state: tauri::State<AppState>) -> Result<Vec<FileNode>, Strin
     Err("Database not initialized".to_string())
 }
 
+#[derive(serde::Serialize, Debug)]
+pub struct FileMetadata {
+    pub id: String,
+    pub path: String,
+    pub filename: String,
+    pub extension: Option<String>,
+    pub file_size: i64,
+    pub created_at: Option<String>,
+    pub modified_at: Option<String>,
+    pub mime_type: Option<String>,
+    pub is_hidden: bool,
+    pub is_readonly: bool,
+    pub is_directory: bool,
+}
+
+#[tauri::command(rename = "vault.search")]
+fn vault_search(state: tauri::State<AppState>, query: String) -> Result<Vec<FileMetadata>, String> {
+    let db_arc = state.db.lock().unwrap().clone();
+    if let Some(db) = db_arc {
+        let db_lock = db.lock().unwrap();
+        let mut stmt = db_lock.conn.prepare("
+            SELECT id, path, filename, extension, file_size, created_at, modified_at, mime_type, is_hidden, is_readonly, is_directory 
+            FROM files 
+            WHERE filename LIKE ?1 OR path LIKE ?1
+            ORDER BY 
+                CASE 
+                    WHEN filename = ?2 THEN 1
+                    WHEN filename LIKE ?3 THEN 2
+                    WHEN filename LIKE ?1 THEN 3
+                    ELSE 4
+                END,
+                is_directory DESC, filename ASC
+            LIMIT 50
+        ").map_err(|e| e.to_string())?;
+
+        let q_contains = format!("%{}%", query);
+        let q_exact = query.clone();
+        let q_prefix = format!("{}%", query);
+
+        let mut rows = stmt.query(rusqlite::params![q_contains, q_exact, q_prefix]).map_err(|e| e.to_string())?;
+        
+        let mut results = Vec::new();
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            results.push(FileMetadata {
+                id: row.get(0).unwrap_or_default(),
+                path: row.get(1).unwrap_or_default(),
+                filename: row.get(2).unwrap_or_default(),
+                extension: row.get(3).unwrap_or_default(),
+                file_size: row.get(4).unwrap_or_default(),
+                created_at: row.get(5).unwrap_or_default(),
+                modified_at: row.get(6).unwrap_or_default(),
+                mime_type: row.get(7).unwrap_or_default(),
+                is_hidden: row.get(8).unwrap_or_default(),
+                is_readonly: row.get(9).unwrap_or_default(),
+                is_directory: row.get(10).unwrap_or_default(),
+            });
+        }
+        return Ok(results);
+    }
+    Err("Database not initialized".to_string())
+}
+
+#[tauri::command(rename = "vault.get_metadata")]
+fn vault_get_metadata(state: tauri::State<AppState>, path: String) -> Result<FileMetadata, String> {
+    let db_arc = state.db.lock().unwrap().clone();
+    if let Some(db) = db_arc {
+        let db_lock = db.lock().unwrap();
+        let mut stmt = db_lock.conn.prepare("
+            SELECT id, path, filename, extension, file_size, created_at, modified_at, mime_type, is_hidden, is_readonly, is_directory 
+            FROM files 
+            WHERE path = ?1
+        ").map_err(|e| e.to_string())?;
+
+        let mut rows = stmt.query(rusqlite::params![path]).map_err(|e| e.to_string())?;
+        
+        if let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            return Ok(FileMetadata {
+                id: row.get(0).unwrap_or_default(),
+                path: row.get(1).unwrap_or_default(),
+                filename: row.get(2).unwrap_or_default(),
+                extension: row.get(3).unwrap_or_default(),
+                file_size: row.get(4).unwrap_or_default(),
+                created_at: row.get(5).unwrap_or_default(),
+                modified_at: row.get(6).unwrap_or_default(),
+                mime_type: row.get(7).unwrap_or_default(),
+                is_hidden: row.get(8).unwrap_or_default(),
+                is_readonly: row.get(9).unwrap_or_default(),
+                is_directory: row.get(10).unwrap_or_default(),
+            });
+        }
+        return Err("File not found in index".to_string());
+    }
+    Err("Database not initialized".to_string())
+}
+
+#[tauri::command(rename = "vault.get_file")]
+fn vault_get_file(path: String) -> Result<Vec<u8>, String> {
+    fs::read(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename = "vault.reindex")]
+fn vault_reindex(app: AppHandle, state: tauri::State<AppState>, path: String) -> Result<(), String> {
+    let db_arc = state.db.lock().unwrap().clone();
+    if let Some(db_arc) = db_arc {
+        let mut db = db_arc.lock().unwrap();
+        indexer::perform_initial_index(&app, Path::new(&path), &mut db).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    Err("Database not initialized".to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -244,7 +355,11 @@ pub fn run() {
             app_get_global_config,
             vault_create,
             vault_open,
-            vault_get_files
+            vault_get_files,
+            vault_search,
+            vault_get_metadata,
+            vault_get_file,
+            vault_reindex
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

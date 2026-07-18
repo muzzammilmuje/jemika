@@ -25,6 +25,20 @@ export interface VaultMetadata {
     app_version: string;
 }
 
+export interface FileMetadata {
+    id: string;
+    path: string;
+    filename: string;
+    extension: string | null;
+    file_size: number;
+    created_at: string | null;
+    modified_at: string | null;
+    mime_type: string | null;
+    is_hidden: boolean;
+    is_readonly: boolean;
+    is_directory: boolean;
+}
+
 export interface FileNode {
     name: string;
     type: string;
@@ -45,6 +59,11 @@ interface AppState {
     files: FileNode[];
     indexProgress: number | null;
     lastSyncTime: number | null;
+
+    activeFile: FileMetadata | null;
+    openFiles: FileMetadata[];
+    searchResults: FileMetadata[];
+    searchQuery: string;
     
     // Actions
     loadInitialState: () => Promise<void>;
@@ -54,6 +73,11 @@ interface AppState {
     closeVault: () => void;
     initListeners: () => Promise<void>;
     fetchFiles: () => Promise<void>;
+    
+    setActiveFile: (file: FileMetadata) => void;
+    closeFile: (id: string) => void;
+    search: (query: string) => Promise<void>;
+    reindex: () => Promise<void>;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -64,6 +88,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     files: [],
     indexProgress: null,
     lastSyncTime: null,
+    activeFile: null,
+    openFiles: [],
+    searchResults: [],
+    searchQuery: "",
 
     initListeners: async () => {
         await listen<{ count: number }>('vault:index-progress', (event) => {
@@ -127,7 +155,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             const selected = await open({
                 directory: true,
                 multiple: false,
-                title: "Create New MujeOS Vault"
+                title: "Create New ZeeVault"
             });
             if (selected && typeof selected === 'string') {
                 set({ isLoading: true });
@@ -145,7 +173,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             const selected = await open({
                 directory: true,
                 multiple: false,
-                title: "Open MujeOS Vault"
+                title: "Open ZeeVault"
             });
             if (selected && typeof selected === 'string') {
                 set({ isLoading: true });
@@ -169,7 +197,56 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
     },
 
+    setActiveFile: (file: FileMetadata) => {
+        set({ activeFile: file });
+        // Optionally add to openFiles if not already there
+        const openFiles = get().openFiles;
+        if (!openFiles.find(f => f.id === file.id)) {
+            set({ openFiles: [...openFiles, file] });
+        }
+    },
+
+    closeFile: (id: string) => {
+        const openFiles = get().openFiles.filter(f => f.id !== id);
+        set({ openFiles });
+        if (get().activeFile?.id === id) {
+            set({ activeFile: openFiles.length > 0 ? openFiles[0] : null });
+        }
+    },
+
+    search: async (query: string) => {
+        if (!query.trim()) {
+            set({ searchResults: [] });
+            return;
+        }
+        try {
+            const searchResults = await invoke<FileMetadata[]>('vault.search', { query });
+            set({ searchResults });
+        } catch (e) {
+            console.error("Search failed", e);
+            set({ searchResults: [] });
+        }
+    },
+
+    reindex: async () => {
+        const activeVault = get().activeVault;
+        if (!activeVault) return;
+        
+        try {
+            const config = get().globalConfig;
+            if (config && config.last_opened_vault_id) {
+                const vault = config.recent_vaults.find(v => v.id === config.last_opened_vault_id);
+                if (vault) {
+                    await invoke('vault.reindex', { path: vault.path });
+                    get().fetchFiles();
+                }
+            }
+        } catch (e) {
+            console.error("Reindex failed", e);
+        }
+    },
+
     closeVault: () => {
-        set({ activeVault: null, files: [], indexProgress: null });
+        set({ activeVault: null, files: [], indexProgress: null, activeFile: null, openFiles: [], searchResults: [], searchQuery: "" });
     }
 }));
