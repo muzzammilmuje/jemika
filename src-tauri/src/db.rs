@@ -3,6 +3,8 @@ use std::path::Path;
 
 pub struct Database {
     pub conn: Connection,
+    pub fts_enabled: bool,
+    pub vault_path: std::path::PathBuf,
 }
 
 impl Database {
@@ -78,6 +80,55 @@ impl Database {
             )?;
         }
 
-        Ok(Database { conn })
+        // Check if FTS5 is available
+        let is_fts5_available: i32 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_compile_options WHERE compile_options LIKE 'ENABLE_FTS5'",
+            [],
+            |row| row.get(0),
+        ).unwrap_or(0);
+        
+        // If not found in compile options (sometimes dynamically loaded), try creating a dummy table in memory
+        let fts_enabled = if is_fts5_available > 0 {
+            true
+        } else {
+            let ok = conn.execute("CREATE VIRTUAL TABLE temp.fts5_test USING fts5(col)", []).is_ok();
+            if ok {
+                let _ = conn.execute("DROP TABLE temp.fts5_test", []);
+            }
+            ok
+        };
+
+        let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version == 3 {
+            // Version 3 -> 4: FTS Search table
+            if fts_enabled {
+                conn.execute_batch(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS file_search USING fts5(
+                        id UNINDEXED,
+                        path,
+                        filename,
+                        content,
+                        tags,
+                        custom_metadata,
+                        tokenize = 'unicode61'
+                    );
+                     PRAGMA user_version = 4;",
+                )?;
+            } else {
+                // Skip creating FTS table but still upgrade version
+                conn.execute_batch("PRAGMA user_version = 4;")?;
+            }
+        }
+
+        // Just in case we upgraded to 4 previously on a machine with FTS5, but now we don't have it
+        if version >= 4 && !fts_enabled {
+            println!("Warning: Database expects FTS5 but it is not available.");
+        }
+
+        Ok(Database { 
+            conn, 
+            fts_enabled,
+            vault_path: vault_path.to_path_buf(),
+        })
     }
 }

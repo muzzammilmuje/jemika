@@ -4,6 +4,7 @@ use crossbeam_channel::{unbounded, Receiver, Sender};
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher as NotifyWatcher};
 use rusqlite::params;
 use serde::Serialize;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -80,6 +81,7 @@ pub fn start_watcher(
             let mut db_lock = db.lock().unwrap();
             let mut updated_count = 0;
             let mut modified_files = Vec::new();
+            let fts_enabled = db_lock.fts_enabled;
 
             if let Ok(tx) = db_lock.conn.transaction() {
                 {
@@ -131,10 +133,48 @@ pub fn start_watcher(
                                 last_modified,
                                 is_dir
                             ]);
+                            
+                            if fts_enabled {
+                                let mut stmt_get = tx.prepare_cached("SELECT id, tags, custom_metadata FROM files WHERE path = ?1").unwrap();
+                                let (actual_id, existing_tags, existing_metadata): (String, Option<String>, Option<String>) = stmt_get
+                                    .query_row(params![relative_path], |row| Ok((row.get(0).unwrap(), row.get(1).unwrap(), row.get(2).unwrap())))
+                                    .unwrap_or((id, None, None));
+
+                                let content = if extension.as_deref() == Some("md") || extension.as_deref() == Some("txt") {
+                                    fs::read_to_string(&path).unwrap_or_default()
+                                } else {
+                                    String::new()
+                                };
+
+                                let serialized_metadata = existing_metadata.as_deref().map(crate::indexer::serialize_metadata).unwrap_or_default();
+
+                                let mut stmt_del_fts = tx.prepare_cached("DELETE FROM file_search WHERE path = ?1").unwrap();
+                                let _ = stmt_del_fts.execute(params![relative_path]);
+
+                                let mut stmt_fts = tx.prepare_cached(
+                                    "INSERT INTO file_search (id, path, filename, content, tags, custom_metadata)
+                                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+                                ).unwrap();
+                                let _ = stmt_fts.execute(params![
+                                    actual_id,
+                                    relative_path,
+                                    filename,
+                                    content,
+                                    existing_tags.unwrap_or_default(),
+                                    serialized_metadata
+                                ]);
+                            }
+
                             updated_count += 1;
                             modified_files.push(relative_path);
                         } else {
                             let _ = stmt_delete.execute(params![&relative_path]);
+                            
+                            if fts_enabled {
+                                let mut stmt_del_fts = tx.prepare_cached("DELETE FROM file_search WHERE path = ?1").unwrap();
+                                let _ = stmt_del_fts.execute(params![&relative_path]);
+                            }
+
                             updated_count += 1;
                             modified_files.push(relative_path);
                         }

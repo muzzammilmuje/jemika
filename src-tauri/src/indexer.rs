@@ -7,6 +7,27 @@ use std::path::Path;
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 use walkdir::WalkDir;
+use std::fs;
+
+pub fn serialize_metadata(json_str: &str) -> String {
+    if json_str.is_empty() {
+        return String::new();
+    }
+    match serde_json::from_str::<serde_json::Value>(json_str) {
+        Ok(serde_json::Value::Object(map)) => {
+            let mut parts = Vec::new();
+            for (k, v) in map {
+                if let serde_json::Value::String(s) = v {
+                    parts.push(format!("{}:{}", k, s));
+                } else {
+                    parts.push(format!("{}:{}", k, v));
+                }
+            }
+            parts.join(" ")
+        }
+        _ => json_str.to_string(), // Fallback
+    }
+}
 
 #[derive(Clone, Serialize)]
 struct IndexProgressPayload {
@@ -116,6 +137,40 @@ pub fn perform_initial_index(
             is_hidden,
             is_readonly
         ])?;
+
+        if db.fts_enabled {
+            // Get the actual assigned ID and existing tags/metadata for the file
+            let mut stmt_get = tx.prepare_cached("SELECT id, tags, custom_metadata FROM files WHERE path = ?1")?;
+            let (actual_id, existing_tags, existing_metadata): (String, Option<String>, Option<String>) = stmt_get
+                .query_row(params![relative_path], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap_or((id, None, None));
+
+            let content = if extension.as_deref() == Some("md") || extension.as_deref() == Some("txt") {
+                fs::read_to_string(path).unwrap_or_default()
+            } else {
+                String::new()
+            };
+
+            let serialized_metadata = existing_metadata.as_deref().map(serialize_metadata).unwrap_or_default();
+
+            // Clear old index
+            let mut stmt_del_fts = tx.prepare_cached("DELETE FROM file_search WHERE path = ?1")?;
+            stmt_del_fts.execute(params![relative_path])?;
+
+            // Insert new FTS entry
+            let mut stmt_fts = tx.prepare_cached(
+                "INSERT INTO file_search (id, path, filename, content, tags, custom_metadata)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+            )?;
+            stmt_fts.execute(params![
+                actual_id,
+                relative_path,
+                filename,
+                content,
+                existing_tags.unwrap_or_default(),
+                serialized_metadata
+            ])?;
+        }
 
         count += 1;
         if count % 100 == 0 {

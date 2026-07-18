@@ -44,49 +44,75 @@ fn initialize_vault_systems(app: &AppHandle, path_str: &str) -> Result<(), Strin
     Ok(())
 }
 
+fn resolve_path(state: &tauri::State<AppState>, path: &str) -> Result<std::path::PathBuf, String> {
+    let db_arc = state.db.lock().unwrap().clone();
+    if let Some(db) = db_arc {
+        let db_lock = db.lock().unwrap();
+        let full_path = db_lock.vault_path.join(path);
+        
+        println!("--- PATH RESOLUTION LOG ---");
+        println!("Vault Root Path: {:?}", db_lock.vault_path);
+        println!("Stored/Input Path: {:?}", path);
+        println!("Final Resolved Path: {:?}", full_path);
+        println!("---------------------------");
+        
+        Ok(full_path)
+    } else {
+        Err("Database not initialized".to_string())
+    }
+}
+
 #[tauri::command(rename = "vault.read")]
-fn vault_read(path: String) -> Result<String, String> {
-    fs::read_to_string(&path).map_err(|e| e.to_string())
+fn vault_read(state: tauri::State<AppState>, path: String) -> Result<String, String> {
+    let full_path = resolve_path(&state, &path)?;
+    fs::read_to_string(&full_path).map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename = "vault.write")]
-fn vault_write(path: String, content: String) -> Result<(), String> {
-    fs::write(&path, content).map_err(|e| e.to_string())
+fn vault_write(state: tauri::State<AppState>, path: String, content: String) -> Result<(), String> {
+    let full_path = resolve_path(&state, &path)?;
+    fs::write(&full_path, content).map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename = "vault.create_dir")]
-fn vault_create_dir(path: String) -> Result<(), String> {
-    fs::create_dir_all(&path).map_err(|e| e.to_string())
+fn vault_create_dir(state: tauri::State<AppState>, path: String) -> Result<(), String> {
+    let full_path = resolve_path(&state, &path)?;
+    fs::create_dir_all(&full_path).map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename = "vault.create_file")]
-fn vault_create_file(path: String) -> Result<(), String> {
-    if Path::new(&path).exists() {
+fn vault_create_file(state: tauri::State<AppState>, path: String) -> Result<(), String> {
+    let full_path = resolve_path(&state, &path)?;
+    if full_path.exists() {
         return Err("File already exists".to_string());
     }
-    fs::write(&path, "").map_err(|e| e.to_string())
+    fs::write(&full_path, "").map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename = "vault.rename_path")]
-fn vault_rename_path(old_path: String, new_path: String) -> Result<(), String> {
-    if Path::new(&new_path).exists() {
+fn vault_rename_path(state: tauri::State<AppState>, old_path: String, new_path: String) -> Result<(), String> {
+    let old_full = resolve_path(&state, &old_path)?;
+    let new_full = resolve_path(&state, &new_path)?;
+    if new_full.exists() {
         return Err("Target path already exists".to_string());
     }
-    fs::rename(&old_path, &new_path).map_err(|e| e.to_string())
+    fs::rename(&old_full, &new_full).map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename = "vault.delete_path")]
-fn vault_delete_path(path: String, is_dir: bool) -> Result<(), String> {
+fn vault_delete_path(state: tauri::State<AppState>, path: String, is_dir: bool) -> Result<(), String> {
+    let full_path = resolve_path(&state, &path)?;
     if is_dir {
-        fs::remove_dir_all(&path).map_err(|e| e.to_string())
+        fs::remove_dir_all(&full_path).map_err(|e| e.to_string())
     } else {
-        fs::remove_file(&path).map_err(|e| e.to_string())
+        fs::remove_file(&full_path).map_err(|e| e.to_string())
     }
 }
 
 #[tauri::command(rename = "vault.check_exists")]
-fn vault_check_exists(path: String) -> Result<bool, String> {
-    Ok(Path::new(&path).exists())
+fn vault_check_exists(state: tauri::State<AppState>, path: String) -> Result<bool, String> {
+    let full_path = resolve_path(&state, &path)?;
+    Ok(full_path.exists())
 }
 
 #[tauri::command(rename = "app.get_global_config")]
@@ -311,13 +337,62 @@ pub struct FileMetadata {
     pub is_directory: bool,
     pub tags: Option<String>,
     pub custom_metadata: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
 }
 
 #[tauri::command(rename = "vault.search")]
 fn vault_search(state: tauri::State<AppState>, query: String) -> Result<Vec<FileMetadata>, String> {
     let db_arc = state.db.lock().unwrap().clone();
-    if let Some(db) = db_arc {
-        let db_lock = db.lock().unwrap();
+    if let Some(db_mutex) = db_arc {
+        let db_lock = db_mutex.lock().unwrap();
+
+        let mut results = Vec::new();
+
+        if db_lock.fts_enabled {
+            // FTS query parsing logic
+            // E.g., convert "tag:abc" to "tags:abc" for FTS5
+            let fts_query = query.replace("tag:", "tags:").replace("project:", "custom_metadata:project:");
+
+            let fts_stmt = match db_lock.conn.prepare("
+                SELECT f.id, f.path, f.filename, f.extension, f.file_size, f.created_at, f.modified_at, f.mime_type, f.is_hidden, f.is_readonly, f.is_directory, f.tags, f.custom_metadata,
+                       snippet(file_search, 3, '<b>', '</b>', '...', 64) as snippet
+                FROM file_search fs
+                JOIN files f ON f.id = fs.id
+                WHERE file_search MATCH ?1
+                ORDER BY rank
+                LIMIT 50
+            ") {
+                Ok(stmt) => Some(stmt),
+                Err(_) => None,
+            };
+
+            if let Some(mut stmt) = fts_stmt {
+                if let Ok(mut rows) = stmt.query(rusqlite::params![fts_query]) {
+                    while let Some(row) = rows.next().unwrap_or(None) {
+                        results.push(FileMetadata {
+                            id: row.get(0).unwrap_or_default(),
+                            path: row.get(1).unwrap_or_default(),
+                            filename: row.get(2).unwrap_or_default(),
+                            extension: row.get(3).unwrap_or_default(),
+                            file_size: row.get(4).unwrap_or_default(),
+                            created_at: row.get(5).unwrap_or_default(),
+                            modified_at: row.get(6).unwrap_or_default(),
+                            mime_type: row.get(7).unwrap_or_default(),
+                            is_hidden: row.get(8).unwrap_or_default(),
+                            is_readonly: row.get(9).unwrap_or_default(),
+                            is_directory: row.get(10).unwrap_or_default(),
+                            tags: row.get(11).unwrap_or_default(),
+                            custom_metadata: row.get(12).unwrap_or_default(),
+                            snippet: row.get(13).unwrap_or(None),
+                        });
+                    }
+                    return Ok(results);
+                }
+            }
+        }
+
+        // Fallback to basic LIKE search
         let mut stmt = db_lock.conn.prepare("
             SELECT id, path, filename, extension, file_size, created_at, modified_at, mime_type, is_hidden, is_readonly, is_directory, tags, custom_metadata 
             FROM files 
@@ -341,7 +416,6 @@ fn vault_search(state: tauri::State<AppState>, query: String) -> Result<Vec<File
             .query(rusqlite::params![q_contains, q_exact, q_prefix])
             .map_err(|e| e.to_string())?;
 
-        let mut results = Vec::new();
         while let Some(row) = rows.next().map_err(|e| e.to_string())? {
             results.push(FileMetadata {
                 id: row.get(0).unwrap_or_default(),
@@ -357,6 +431,7 @@ fn vault_search(state: tauri::State<AppState>, query: String) -> Result<Vec<File
                 is_directory: row.get(10).unwrap_or_default(),
                 tags: row.get(11).unwrap_or_default(),
                 custom_metadata: row.get(12).unwrap_or_default(),
+                snippet: None,
             });
         }
         return Ok(results);
@@ -394,6 +469,7 @@ fn vault_get_metadata(state: tauri::State<AppState>, path: String) -> Result<Fil
                 is_directory: row.get(10).unwrap_or_default(),
                 tags: row.get(11).unwrap_or_default(),
                 custom_metadata: row.get(12).unwrap_or_default(),
+                snippet: None,
             });
         }
         return Err("File not found in index".to_string());
@@ -402,8 +478,9 @@ fn vault_get_metadata(state: tauri::State<AppState>, path: String) -> Result<Fil
 }
 
 #[tauri::command(rename = "vault.get_file")]
-fn vault_get_file(path: String) -> Result<Vec<u8>, String> {
-    fs::read(&path).map_err(|e| e.to_string())
+fn vault_get_file(state: tauri::State<AppState>, path: String) -> Result<Vec<u8>, String> {
+    let full_path = resolve_path(&state, &path)?;
+    fs::read(&full_path).map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename = "vault.update_file_tags")]
@@ -415,6 +492,14 @@ fn vault_update_file_tags(state: tauri::State<AppState>, path: String, tags: Str
             "UPDATE files SET tags = ?1 WHERE path = ?2",
             rusqlite::params![tags, path],
         ).map_err(|e| e.to_string())?;
+
+        if db_lock.fts_enabled {
+            let _ = db_lock.conn.execute(
+                "UPDATE file_search SET tags = ?1 WHERE path = ?2",
+                rusqlite::params![tags, path],
+            );
+        }
+
         return Ok(());
     }
     Err("Database not initialized".to_string())
@@ -429,6 +514,15 @@ fn vault_update_file_metadata(state: tauri::State<AppState>, path: String, metad
             "UPDATE files SET custom_metadata = ?1 WHERE path = ?2",
             rusqlite::params![metadata, path],
         ).map_err(|e| e.to_string())?;
+
+        if db_lock.fts_enabled {
+            let serialized = crate::indexer::serialize_metadata(&metadata);
+            let _ = db_lock.conn.execute(
+                "UPDATE file_search SET custom_metadata = ?1 WHERE path = ?2",
+                rusqlite::params![serialized, path],
+            );
+        }
+
         return Ok(());
     }
     Err("Database not initialized".to_string())
@@ -443,6 +537,9 @@ fn vault_reindex(
     let db_arc = state.db.lock().unwrap().clone();
     if let Some(db_arc) = db_arc {
         let mut db = db_arc.lock().unwrap();
+        if db.fts_enabled {
+            let _ = db.conn.execute("DELETE FROM file_search", []);
+        }
         indexer::perform_initial_index(&app, Path::new(&path), &mut db)
             .map_err(|e| e.to_string())?;
         return Ok(());
