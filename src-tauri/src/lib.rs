@@ -1,0 +1,251 @@
+pub mod db;
+pub mod global_state;
+pub mod indexer;
+pub mod vault;
+pub mod watcher;
+
+use chrono::Utc;
+use db::Database;
+use global_state::{load_global_config, save_global_config, GlobalConfig, RecentVault};
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use tauri::{AppHandle, Manager};
+use vault::{create_new_vault, open_vault, VaultMetadata};
+use watcher::{start_watcher, VaultWatcher};
+
+struct AppState {
+    db: Mutex<Option<Arc<Mutex<Database>>>>,
+    watcher: Mutex<Option<VaultWatcher>>,
+}
+
+fn initialize_vault_systems(app: &AppHandle, path_str: &str) -> Result<(), String> {
+    let path = Path::new(path_str);
+    let state = app.state::<AppState>();
+
+    // Init Database
+    let mut database = Database::init(path).map_err(|e| format!("Failed to init DB: {}", e))?;
+
+    // Perform initial index
+    indexer::perform_initial_index(app, path, &mut database)
+        .map_err(|e| format!("Failed to index vault: {}", e))?;
+
+    let db_arc = Arc::new(Mutex::new(database));
+
+    // Start Watcher
+    let watcher = start_watcher(path.to_path_buf(), db_arc.clone(), app.clone())
+        .map_err(|e| format!("Failed to start watcher: {}", e))?;
+
+    // Store in state
+    *state.db.lock().unwrap() = Some(db_arc);
+    *state.watcher.lock().unwrap() = Some(watcher);
+
+    Ok(())
+}
+
+#[tauri::command(rename = "vault.read")]
+fn vault_read(path: String) -> Result<String, String> {
+    fs::read_to_string(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename = "vault.write")]
+fn vault_write(path: String, content: String) -> Result<(), String> {
+    fs::write(&path, content).map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename = "app.get_global_config")]
+fn app_get_global_config(app: AppHandle) -> GlobalConfig {
+    load_global_config(&app)
+}
+
+#[derive(serde::Serialize)]
+struct VaultOpenResult {
+    metadata: VaultMetadata,
+    config: GlobalConfig,
+}
+
+#[tauri::command(rename = "vault.create")]
+fn vault_create(app: AppHandle, path: String) -> Result<VaultOpenResult, String> {
+    let version = app.package_info().version.to_string();
+    let metadata = create_new_vault(&path, &version)?;
+
+    initialize_vault_systems(&app, &path)?;
+
+    let mut config = load_global_config(&app);
+    let name = Path::new(&path)
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+
+    let recent = RecentVault {
+        id: metadata.id.clone(),
+        name,
+        path: path.clone(),
+        last_opened: Utc::now().to_rfc3339(),
+    };
+
+    config.recent_vaults.insert(0, recent);
+    config.last_opened_vault_id = Some(metadata.id.clone());
+    save_global_config(&app, &config)?;
+
+    Ok(VaultOpenResult { metadata, config })
+}
+
+#[tauri::command(rename = "vault.open")]
+fn vault_open(app: AppHandle, path: String) -> Result<VaultOpenResult, String> {
+    let metadata = open_vault(&path)?;
+
+    initialize_vault_systems(&app, &path)?;
+
+    let mut config = load_global_config(&app);
+    let name = Path::new(&path)
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+
+    config.recent_vaults.retain(|v| v.id != metadata.id);
+
+    let recent = RecentVault {
+        id: metadata.id.clone(),
+        name,
+        path: path.clone(),
+        last_opened: Utc::now().to_rfc3339(),
+    };
+
+    config.recent_vaults.insert(0, recent);
+    config.last_opened_vault_id = Some(metadata.id.clone());
+    save_global_config(&app, &config)?;
+
+    Ok(VaultOpenResult { metadata, config })
+}
+
+#[derive(serde::Serialize, Debug)]
+pub struct FileNode {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub node_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub children: Option<Vec<FileNode>>,
+}
+
+fn build_file_tree(files: Vec<(String, bool)>) -> Vec<FileNode> {
+    #[derive(Debug)]
+    enum Node {
+        File,
+        Directory(HashMap<String, Node>),
+    }
+
+    let mut root = HashMap::new();
+
+    for (path, is_dir) in files {
+        let parts: Vec<&str> = path.split(|c| c == '/' || c == '\\').collect();
+        if parts.is_empty() || parts[0].is_empty() {
+            continue;
+        }
+
+        let mut current = &mut root;
+        for (i, part) in parts.iter().enumerate() {
+            let is_last = i == parts.len() - 1;
+            
+            if is_last && !is_dir {
+                current.insert(part.to_string(), Node::File);
+            } else {
+                let entry = current.entry(part.to_string()).or_insert_with(|| Node::Directory(HashMap::new()));
+                match entry {
+                    Node::Directory(children) => {
+                        current = children;
+                    }
+                    Node::File => {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn to_file_nodes(map: HashMap<String, Node>) -> Vec<FileNode> {
+        let mut result = Vec::new();
+        for (name, node) in map {
+            match node {
+                Node::File => {
+                    result.push(FileNode {
+                        name,
+                        node_type: "file".to_string(),
+                        children: None,
+                    });
+                }
+                Node::Directory(children) => {
+                    let mut sorted_children = to_file_nodes(children);
+                    sorted_children.sort_by(|a, b| {
+                        match (a.node_type.as_str(), b.node_type.as_str()) {
+                            ("directory", "file") => std::cmp::Ordering::Less,
+                            ("file", "directory") => std::cmp::Ordering::Greater,
+                            _ => a.name.cmp(&b.name),
+                        }
+                    });
+                    result.push(FileNode {
+                        name,
+                        node_type: "directory".to_string(),
+                        children: Some(sorted_children),
+                    });
+                }
+            }
+        }
+        result.sort_by(|a, b| {
+            match (a.node_type.as_str(), b.node_type.as_str()) {
+                ("directory", "file") => std::cmp::Ordering::Less,
+                ("file", "directory") => std::cmp::Ordering::Greater,
+                _ => a.name.cmp(&b.name),
+            }
+        });
+        result
+    }
+
+    to_file_nodes(root)
+}
+
+#[tauri::command(rename = "vault.get_files")]
+fn vault_get_files(state: tauri::State<AppState>) -> Result<Vec<FileNode>, String> {
+    let db_arc = state.db.lock().unwrap().clone();
+    if let Some(db) = db_arc {
+        let db_lock = db.lock().unwrap();
+        let mut stmt = db_lock.conn.prepare("SELECT path, is_directory FROM files").map_err(|e| e.to_string())?;
+        
+        let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+        
+        let mut flat_files = Vec::new();
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let path: String = row.get(0).map_err(|e| e.to_string())?;
+            let is_dir: bool = row.get(1).map_err(|e| e.to_string())?;
+            flat_files.push((path, is_dir));
+        }
+        
+        return Ok(build_file_tree(flat_files));
+    }
+    Err("Database not initialized".to_string())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(AppState {
+            db: Mutex::new(None),
+            watcher: Mutex::new(None),
+        })
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![
+            vault_read,
+            vault_write,
+            app_get_global_config,
+            vault_create,
+            vault_open,
+            vault_get_files
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
