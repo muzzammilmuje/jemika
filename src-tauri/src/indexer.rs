@@ -81,7 +81,7 @@ pub fn perform_initial_index(
         let mime_type = if is_dir {
             "inode/directory".to_string()
         } else {
-            from_path(&path).first_or_octet_stream().to_string()
+            from_path(path).first_or_octet_stream().to_string()
         };
 
         let last_modified: Option<String> = metadata.as_ref().and_then(|m| {

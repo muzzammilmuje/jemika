@@ -51,12 +51,7 @@ pub fn start_watcher(
     thread::spawn(move || {
         let debounce_duration = Duration::from_millis(300);
 
-        loop {
-            let first_event = match rx.recv() {
-                Ok(e) => e,
-                Err(_) => break, // Channel disconnected
-            };
-
+        while let Ok(first_event) = rx.recv() {
             let mut events = vec![first_event];
 
             while let Ok(event) = rx.recv_timeout(debounce_duration) {

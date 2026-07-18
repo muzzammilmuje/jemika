@@ -68,6 +68,16 @@ impl Database {
             )?;
         }
 
+        let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version == 2 {
+            // Version 2 -> 3: Add Tags and Custom Metadata
+            conn.execute_batch(
+                "ALTER TABLE files ADD COLUMN tags TEXT;
+                 ALTER TABLE files ADD COLUMN custom_metadata TEXT;
+                 PRAGMA user_version = 3;",
+            )?;
+        }
+
         Ok(Database { conn })
     }
 }

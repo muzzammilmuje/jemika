@@ -54,10 +54,51 @@ fn vault_write(path: String, content: String) -> Result<(), String> {
     fs::write(&path, content).map_err(|e| e.to_string())
 }
 
+#[tauri::command(rename = "vault.create_dir")]
+fn vault_create_dir(path: String) -> Result<(), String> {
+    fs::create_dir_all(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename = "vault.create_file")]
+fn vault_create_file(path: String) -> Result<(), String> {
+    if Path::new(&path).exists() {
+        return Err("File already exists".to_string());
+    }
+    fs::write(&path, "").map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename = "vault.rename_path")]
+fn vault_rename_path(old_path: String, new_path: String) -> Result<(), String> {
+    if Path::new(&new_path).exists() {
+        return Err("Target path already exists".to_string());
+    }
+    fs::rename(&old_path, &new_path).map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename = "vault.delete_path")]
+fn vault_delete_path(path: String, is_dir: bool) -> Result<(), String> {
+    if is_dir {
+        fs::remove_dir_all(&path).map_err(|e| e.to_string())
+    } else {
+        fs::remove_file(&path).map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command(rename = "vault.check_exists")]
+fn vault_check_exists(path: String) -> Result<bool, String> {
+    Ok(Path::new(&path).exists())
+}
+
 #[tauri::command(rename = "app.get_global_config")]
 fn app_get_global_config(app: AppHandle) -> GlobalConfig {
     load_global_config(&app)
 }
+
+#[tauri::command(rename = "app.update_config")]
+fn app_update_config(app: AppHandle, config: GlobalConfig) -> Result<(), String> {
+    save_global_config(&app, &config)
+}
+
 
 #[derive(serde::Serialize)]
 struct VaultOpenResult {
@@ -122,9 +163,31 @@ fn vault_open(app: AppHandle, path: String) -> Result<VaultOpenResult, String> {
     Ok(VaultOpenResult { metadata, config })
 }
 
+#[tauri::command(rename = "vault.rename_recent")]
+fn vault_rename_recent(app: AppHandle, id: String, new_name: String) -> Result<GlobalConfig, String> {
+    let mut config = load_global_config(&app);
+    if let Some(vault) = config.recent_vaults.iter_mut().find(|v| v.id == id) {
+        vault.name = new_name;
+    }
+    save_global_config(&app, &config)?;
+    Ok(config)
+}
+
+#[tauri::command(rename = "vault.remove_recent")]
+fn vault_remove_recent(app: AppHandle, id: String) -> Result<GlobalConfig, String> {
+    let mut config = load_global_config(&app);
+    config.recent_vaults.retain(|v| v.id != id);
+    if config.last_opened_vault_id.as_ref() == Some(&id) {
+        config.last_opened_vault_id = None;
+    }
+    save_global_config(&app, &config)?;
+    Ok(config)
+}
+
 #[derive(serde::Serialize, Debug)]
 pub struct FileNode {
     pub name: String,
+    pub path: String,
     #[serde(rename = "type")]
     pub node_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -134,14 +197,14 @@ pub struct FileNode {
 fn build_file_tree(files: Vec<(String, bool)>) -> Vec<FileNode> {
     #[derive(Debug)]
     enum Node {
-        File,
-        Directory(HashMap<String, Node>),
+        File(String),
+        Directory(String, HashMap<String, Node>),
     }
 
     let mut root = HashMap::new();
 
     for (path, is_dir) in files {
-        let parts: Vec<&str> = path.split(|c| c == '/' || c == '\\').collect();
+        let parts: Vec<&str> = path.split(['/', '\\']).collect();
         if parts.is_empty() || parts[0].is_empty() {
             continue;
         }
@@ -150,36 +213,37 @@ fn build_file_tree(files: Vec<(String, bool)>) -> Vec<FileNode> {
         for (i, part) in parts.iter().enumerate() {
             let is_last = i == parts.len() - 1;
 
-            if is_last && !is_dir {
-                current.insert(part.to_string(), Node::File);
-            } else {
-                let entry = current
-                    .entry(part.to_string())
-                    .or_insert_with(|| Node::Directory(HashMap::new()));
-                match entry {
-                    Node::Directory(children) => {
-                        current = children;
-                    }
-                    Node::File => {
-                        break;
+                if is_last && !is_dir {
+                    current.insert(part.to_string(), Node::File(path.clone()));
+                } else {
+                    let entry = current
+                        .entry(part.to_string())
+                        .or_insert_with(|| Node::Directory(path.clone(), HashMap::new()));
+                    match entry {
+                        Node::Directory(_, children) => {
+                            current = children;
+                        }
+                        Node::File(_) => {
+                            break;
+                        }
                     }
                 }
             }
         }
-    }
 
     fn to_file_nodes(map: HashMap<String, Node>) -> Vec<FileNode> {
         let mut result = Vec::new();
         for (name, node) in map {
             match node {
-                Node::File => {
+                Node::File(path) => {
                     result.push(FileNode {
                         name,
+                        path,
                         node_type: "file".to_string(),
                         children: None,
                     });
                 }
-                Node::Directory(children) => {
+                Node::Directory(path, children) => {
                     let mut sorted_children = to_file_nodes(children);
                     sorted_children.sort_by(|a, b| {
                         match (a.node_type.as_str(), b.node_type.as_str()) {
@@ -190,6 +254,7 @@ fn build_file_tree(files: Vec<(String, bool)>) -> Vec<FileNode> {
                     });
                     result.push(FileNode {
                         name,
+                        path,
                         node_type: "directory".to_string(),
                         children: Some(sorted_children),
                     });
@@ -244,6 +309,8 @@ pub struct FileMetadata {
     pub is_hidden: bool,
     pub is_readonly: bool,
     pub is_directory: bool,
+    pub tags: Option<String>,
+    pub custom_metadata: Option<String>,
 }
 
 #[tauri::command(rename = "vault.search")]
@@ -252,7 +319,7 @@ fn vault_search(state: tauri::State<AppState>, query: String) -> Result<Vec<File
     if let Some(db) = db_arc {
         let db_lock = db.lock().unwrap();
         let mut stmt = db_lock.conn.prepare("
-            SELECT id, path, filename, extension, file_size, created_at, modified_at, mime_type, is_hidden, is_readonly, is_directory 
+            SELECT id, path, filename, extension, file_size, created_at, modified_at, mime_type, is_hidden, is_readonly, is_directory, tags, custom_metadata 
             FROM files 
             WHERE filename LIKE ?1 OR path LIKE ?1
             ORDER BY 
@@ -288,6 +355,8 @@ fn vault_search(state: tauri::State<AppState>, query: String) -> Result<Vec<File
                 is_hidden: row.get(8).unwrap_or_default(),
                 is_readonly: row.get(9).unwrap_or_default(),
                 is_directory: row.get(10).unwrap_or_default(),
+                tags: row.get(11).unwrap_or_default(),
+                custom_metadata: row.get(12).unwrap_or_default(),
             });
         }
         return Ok(results);
@@ -301,7 +370,7 @@ fn vault_get_metadata(state: tauri::State<AppState>, path: String) -> Result<Fil
     if let Some(db) = db_arc {
         let db_lock = db.lock().unwrap();
         let mut stmt = db_lock.conn.prepare("
-            SELECT id, path, filename, extension, file_size, created_at, modified_at, mime_type, is_hidden, is_readonly, is_directory 
+            SELECT id, path, filename, extension, file_size, created_at, modified_at, mime_type, is_hidden, is_readonly, is_directory, tags, custom_metadata 
             FROM files 
             WHERE path = ?1
         ").map_err(|e| e.to_string())?;
@@ -323,6 +392,8 @@ fn vault_get_metadata(state: tauri::State<AppState>, path: String) -> Result<Fil
                 is_hidden: row.get(8).unwrap_or_default(),
                 is_readonly: row.get(9).unwrap_or_default(),
                 is_directory: row.get(10).unwrap_or_default(),
+                tags: row.get(11).unwrap_or_default(),
+                custom_metadata: row.get(12).unwrap_or_default(),
             });
         }
         return Err("File not found in index".to_string());
@@ -333,6 +404,34 @@ fn vault_get_metadata(state: tauri::State<AppState>, path: String) -> Result<Fil
 #[tauri::command(rename = "vault.get_file")]
 fn vault_get_file(path: String) -> Result<Vec<u8>, String> {
     fs::read(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename = "vault.update_file_tags")]
+fn vault_update_file_tags(state: tauri::State<AppState>, path: String, tags: String) -> Result<(), String> {
+    let db_arc = state.db.lock().unwrap().clone();
+    if let Some(db) = db_arc {
+        let db_lock = db.lock().unwrap();
+        db_lock.conn.execute(
+            "UPDATE files SET tags = ?1 WHERE path = ?2",
+            rusqlite::params![tags, path],
+        ).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    Err("Database not initialized".to_string())
+}
+
+#[tauri::command(rename = "vault.update_file_metadata")]
+fn vault_update_file_metadata(state: tauri::State<AppState>, path: String, metadata: String) -> Result<(), String> {
+    let db_arc = state.db.lock().unwrap().clone();
+    if let Some(db) = db_arc {
+        let db_lock = db.lock().unwrap();
+        db_lock.conn.execute(
+            "UPDATE files SET custom_metadata = ?1 WHERE path = ?2",
+            rusqlite::params![metadata, path],
+        ).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    Err("Database not initialized".to_string())
 }
 
 #[tauri::command(rename = "vault.reindex")]
@@ -364,6 +463,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             vault_read,
             vault_write,
+            vault_create_dir,
+            vault_create_file,
+            vault_rename_path,
+            vault_delete_path,
+            vault_check_exists,
             app_get_global_config,
             vault_create,
             vault_open,
@@ -371,7 +475,12 @@ pub fn run() {
             vault_search,
             vault_get_metadata,
             vault_get_file,
-            vault_reindex
+            vault_reindex,
+            app_update_config,
+            vault_rename_recent,
+            vault_remove_recent,
+            vault_update_file_tags,
+            vault_update_file_metadata
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

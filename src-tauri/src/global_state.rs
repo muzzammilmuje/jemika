@@ -12,12 +12,15 @@ pub struct RecentVault {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(default)]
 pub struct GlobalConfig {
     pub recent_vaults: Vec<RecentVault>,
     pub last_opened_vault_id: Option<String>,
     pub theme: String,
     pub window_width: f64,
     pub window_height: f64,
+    pub auto_save_interval: u32,
+    pub default_new_note_location: String,
 }
 
 impl Default for GlobalConfig {
@@ -28,6 +31,8 @@ impl Default for GlobalConfig {
             theme: "system".to_string(),
             window_width: 1200.0,
             window_height: 800.0,
+            auto_save_interval: 1000,
+            default_new_note_location: "/".to_string(),
         }
     }
 }
@@ -46,7 +51,9 @@ pub fn load_global_config(app: &AppHandle) -> GlobalConfig {
     let path = get_config_path(app);
     if path.exists() {
         if let Ok(content) = fs::read_to_string(&path) {
-            if let Ok(config) = serde_json::from_str(&content) {
+            if let Ok(mut config) = serde_json::from_str::<GlobalConfig>(&content) {
+                // Sort by last_opened descending (newest first)
+                config.recent_vaults.sort_by(|a, b| b.last_opened.cmp(&a.last_opened));
                 return config;
             }
         }
