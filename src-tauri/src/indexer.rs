@@ -44,9 +44,10 @@ pub fn perform_initial_index(
     let mut stmt = tx.prepare(
         "INSERT INTO files (
             id, path, filename, extension, last_modified, is_directory,
-            file_size, created_at, modified_at, mime_type, is_hidden, is_readonly
+            file_size, created_at, modified_at, mime_type, is_hidden, is_readonly,
+            word_count, reading_time, link_count
          )
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT(path) DO UPDATE SET 
             filename = excluded.filename,
             extension = excluded.extension,
@@ -57,8 +58,16 @@ pub fn perform_initial_index(
             modified_at = excluded.modified_at,
             mime_type = excluded.mime_type,
             is_hidden = excluded.is_hidden,
-            is_readonly = excluded.is_readonly",
+            is_readonly = excluded.is_readonly,
+            word_count = excluded.word_count,
+            reading_time = excluded.reading_time,
+            link_count = excluded.link_count",
     )?;
+
+    // We will initialize regexes outside the loop for performance
+    // Use strict regex to avoid conflicts with markdown syntax or false invalid brackets
+    let wiki_regex = regex::Regex::new(r"\[\[([^\[\]]+)\]\]").unwrap();
+    let md_regex = regex::Regex::new(r"\[([^\[\]]+)\]\((.*?)\)").unwrap();
 
     let mut count = 0;
     for entry in WalkDir::new(vault_path).into_iter().filter_map(|e| e.ok()) {
@@ -123,6 +132,44 @@ pub fn perform_initial_index(
 
         let id = Uuid::new_v4().to_string();
 
+        let mut word_count = 0;
+        let mut reading_time = 0;
+        let mut link_count = 0;
+        let mut extracted_links = Vec::new();
+
+        let content = if extension.as_deref() == Some("md") || extension.as_deref() == Some("txt") {
+            let text = fs::read_to_string(path).unwrap_or_default();
+            if extension.as_deref() == Some("md") {
+                word_count = text.split_whitespace().count() as i32;
+                reading_time = (word_count as f32 / 200.0).ceil() as i32;
+                
+                for cap in wiki_regex.captures_iter(&text) {
+                    if let Some(m) = cap.get(1) {
+                        let link = m.as_str().to_string();
+                        let normalized_link = if link.ends_with(".md") { link } else { format!("{}.md", link) };
+                        extracted_links.push((normalized_link, "wiki".to_string()));
+                    }
+                }
+                for cap in md_regex.captures_iter(&text) {
+                    if let Some(m) = cap.get(1) {
+                        let link = m.as_str().to_string();
+                        // Ignore external HTTP links for vault relationships
+                        if !link.starts_with("http") && !link.starts_with("https") {
+                            extracted_links.push((link, "markdown".to_string()));
+                        }
+                    }
+                }
+                
+                // Deduplicate links
+                extracted_links.sort();
+                extracted_links.dedup();
+                link_count = extracted_links.len() as i32;
+            }
+            text
+        } else {
+            String::new()
+        };
+
         stmt.execute(params![
             id,
             relative_path,
@@ -135,8 +182,25 @@ pub fn perform_initial_index(
             modified_at,
             mime_type,
             is_hidden,
-            is_readonly
+            is_readonly,
+            word_count,
+            reading_time,
+            link_count
         ])?;
+
+        // Process extracted links
+        if !extracted_links.is_empty() || extension.as_deref() == Some("md") {
+            let mut stmt_del_links = tx.prepare_cached("DELETE FROM file_links WHERE source_path = ?1")?;
+            stmt_del_links.execute(params![relative_path])?;
+            
+            let mut stmt_ins_link = tx.prepare_cached(
+                "INSERT INTO file_links (source_path, target_path, link_type, created_at, updated_at) 
+                 VALUES (?1, ?2, ?3, strftime('%s','now'), strftime('%s','now'))"
+            )?;
+            for (target, link_type) in extracted_links {
+                let _ = stmt_ins_link.execute(params![relative_path, target, link_type]);
+            }
+        }
 
         if db.fts_enabled {
             // Get the actual assigned ID and existing tags/metadata for the file
@@ -144,12 +208,6 @@ pub fn perform_initial_index(
             let (actual_id, existing_tags, existing_metadata): (String, Option<String>, Option<String>) = stmt_get
                 .query_row(params![relative_path], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
                 .unwrap_or((id, None, None));
-
-            let content = if extension.as_deref() == Some("md") || extension.as_deref() == Some("txt") {
-                fs::read_to_string(path).unwrap_or_default()
-            } else {
-                String::new()
-            };
 
             let serialized_metadata = existing_metadata.as_deref().map(serialize_metadata).unwrap_or_default();
 

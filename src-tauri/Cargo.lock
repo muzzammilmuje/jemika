@@ -5108,6 +5108,7 @@ dependencies = [
  "crossbeam-channel",
  "mime_guess",
  "notify",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

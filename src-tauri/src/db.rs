@@ -120,6 +120,28 @@ impl Database {
             }
         }
 
+        let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version == 4 {
+            // Version 4 -> 5: file_links and extra metadata columns
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS file_links (
+                    id INTEGER PRIMARY KEY,
+                    source_path TEXT NOT NULL,
+                    target_path TEXT NOT NULL,
+                    link_type TEXT,
+                    created_at INTEGER,
+                    updated_at INTEGER
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_file_links_source ON file_links(source_path);
+                 CREATE INDEX IF NOT EXISTS idx_file_links_target ON file_links(target_path);
+
+                 ALTER TABLE files ADD COLUMN word_count INTEGER DEFAULT 0;
+                 ALTER TABLE files ADD COLUMN reading_time INTEGER DEFAULT 0;
+                 ALTER TABLE files ADD COLUMN link_count INTEGER DEFAULT 0;
+                 PRAGMA user_version = 5;",
+            )?;
+        }
+
         // Just in case we upgraded to 4 previously on a machine with FTS5, but now we don't have it
         if version >= 4 && !fts_enabled {
             println!("Warning: Database expects FTS5 but it is not available.");

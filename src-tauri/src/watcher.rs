@@ -64,7 +64,7 @@ pub fn start_watcher(
                 for path in event.paths {
                     if !path
                         .components()
-                        .any(|c| c.as_os_str() == ".mujeos" || c.as_os_str() == ".git")
+                        .any(|c| c.as_os_str() == ".mujeos" || c.as_os_str() == ".git" || c.as_os_str() == ".trash")
                     {
                         relevant_paths.push(path);
                     }
@@ -99,7 +99,7 @@ pub fn start_watcher(
 
                     for path in relevant_paths {
                         let relative_path = match path.strip_prefix(&v_path) {
-                            Ok(p) => p.to_string_lossy().to_string(),
+                            Ok(p) => p.to_string_lossy().replace('\\', "/"),
                             Err(_) => continue,
                         };
 
