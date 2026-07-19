@@ -2,6 +2,7 @@ import { useState, useEffect, KeyboardEvent, useMemo } from 'react';
 import { useAppStore } from '../../core/store/appStore';
 import { parseTags, parseCustomMetadata } from '../../core/utils/metadata';
 import { Tag, Plus, X, Info, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
+import { pdfService, PDFMetadata } from '../../pdf/PDFService';
 
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 
@@ -19,13 +20,31 @@ export const MetadataPanel = () => {
     const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
     const [saveError, setSaveError] = useState<string | null>(null);
 
+    const [pdfMetadata, setPdfMetadata] = useState<PDFMetadata | null>(null);
+
     useEffect(() => {
         if (activeFile) {
             setLocalTags(parseTags(activeFile.tags));
             setLocalMeta(parseCustomMetadata(activeFile.custom_metadata));
+            
+            if (activeFile.extension === 'pdf') {
+                // Ensure PDF is loaded first
+                setTimeout(async () => {
+                    try {
+                        await pdfService.openDocument(activeFile);
+                        const meta = await pdfService.getMetadata(activeFile.id);
+                        setPdfMetadata(meta);
+                    } catch (e) {
+                        console.error("Failed to load PDF metadata", e);
+                    }
+                }, 500);
+            } else {
+                setPdfMetadata(null);
+            }
         } else {
             setLocalTags([]);
             setLocalMeta({});
+            setPdfMetadata(null);
         }
         setTagInput('');
         setNewKey('');
@@ -212,6 +231,25 @@ export const MetadataPanel = () => {
                             <Plus size={14} />
                         </button>
                     </div>
+
+                    {pdfMetadata && (
+                        <div className="flex flex-col gap-1 mb-4 border-b border-neutral-800 pb-3">
+                            <div className="text-[10px] font-semibold text-neutral-600 uppercase mb-1">PDF Info</div>
+                            {Object.entries(pdfMetadata).map(([key, value]) => {
+                                if (!value) return null;
+                                return (
+                                    <div key={key} className="flex items-start">
+                                        <div className="w-1/3 text-xs text-neutral-500 py-1 pr-2 truncate capitalize">
+                                            {key}
+                                        </div>
+                                        <div className="w-2/3 text-xs text-neutral-300 py-1 break-words">
+                                            {value}
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
 
                     <div className="flex flex-col gap-2 mb-3">
                         {Object.entries(localMeta).map(([key, value]) => (

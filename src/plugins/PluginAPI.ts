@@ -6,6 +6,7 @@ import { sidebarRegistry, SidebarItem } from "./SidebarRegistry";
 import { settingsRegistry, SettingsPage } from "./SettingsRegistry";
 import { Disposable } from "./PluginTypes";
 import { invoke } from "@tauri-apps/api/core";
+import { pdfService } from "../pdf/PDFService";
 
 export type CommandCallback = () => void | Promise<void>;
 
@@ -95,5 +96,12 @@ export class PluginAPI {
             // Very simple notification logic for now
             alert(`[${this.pluginId}] ${message}`);
         }
+    };
+
+    public pdf = {
+        getMetadata: (fileId: string) => pdfService.getMetadata(fileId),
+        getDocumentText: (fileId: string) => pdfService.getDocumentText(fileId),
+        getPageText: (fileId: string, pageNumber: number) => pdfService.getPageText(fileId, pageNumber),
+        getSelection: () => pdfService.getSelection()
     };
 }

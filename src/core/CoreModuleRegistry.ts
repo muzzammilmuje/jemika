@@ -1,6 +1,7 @@
 import React from 'react';
 import { sidebarRegistry } from '../plugins/SidebarRegistry';
 import { settingsRegistry } from '../plugins/SettingsRegistry';
+import { fileViewerRegistry } from '../plugins/FileViewerRegistry';
 
 import { registerDefaultCommands } from '../commands/commands';
 import { ExplorerPanel } from '../components/layout/ExplorerPanel';
@@ -10,6 +11,9 @@ import { VaultSettings } from '../components/layout/VaultSettings';
 import { PluginManagerUI } from '../components/settings/PluginManager';
 import { Home, Settings as SettingsIcon, Share2, FolderOpen, Search, Plug } from 'lucide-react';
 import { useAppStore } from './store/appStore';
+import { MarkdownViewer } from '../components/editor/MarkdownViewer';
+import { PDFViewer } from '../pdf/PDFViewer';
+import { PDFOutlinePanel } from '../pdf/PDFOutlinePanel';
 
 export class CoreModuleRegistry {
     private static initialized = false;
@@ -21,6 +25,7 @@ export class CoreModuleRegistry {
             this.registerCommands();
             this.registerSidebarPanels();
             this.registerSettingsPages();
+            this.registerFileViewers();
             
             this.initialized = true;
             console.log("[CoreModuleRegistry] Initialized core modules successfully.");
@@ -31,6 +36,22 @@ export class CoreModuleRegistry {
 
     private static registerCommands() {
         registerDefaultCommands();
+    }
+
+    private static registerFileViewers() {
+        fileViewerRegistry.register({
+            id: 'core.markdown-viewer',
+            mimeTypes: ['text/markdown', 'text/plain', 'application/json', 'text/csv'],
+            priority: 50,
+            component: MarkdownViewer
+        });
+
+        fileViewerRegistry.register({
+            id: 'core.pdf-viewer',
+            mimeTypes: ['application/pdf'],
+            priority: 50,
+            component: PDFViewer
+        });
     }
 
     private static registerSidebarPanels() {
@@ -50,6 +71,14 @@ export class CoreModuleRegistry {
             icon: React.createElement(Search, { size: 20 }),
             position: 'top',
             panelComponent: React.createElement(SearchPanel)
+        });
+
+        sidebarRegistry.registerItem(coreId, {
+            id: 'pdf-outline',
+            title: 'Outline',
+            icon: React.createElement(Share2, { size: 20 }), // Reusing an icon for outline temporarily
+            position: 'top',
+            panelComponent: React.createElement(PDFOutlinePanel)
         });
 
         sidebarRegistry.registerItem(coreId, {
