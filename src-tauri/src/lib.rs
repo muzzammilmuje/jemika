@@ -213,6 +213,68 @@ fn vault_check_exists(state: tauri::State<AppState>, path: String) -> Result<boo
     Ok(full_path.exists())
 }
 
+#[tauri::command(rename = "vault.duplicate_note")]
+fn vault_duplicate_note(state: tauri::State<AppState>, path: String) -> Result<FileMetadata, String> {
+    let full_path = resolve_path(&state, &path)?;
+    if !full_path.exists() {
+        return Err("Source file does not exist".to_string());
+    }
+
+    let file_stem = full_path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = full_path.extension().unwrap_or_default().to_string_lossy();
+    let parent = full_path.parent().unwrap_or(Path::new(""));
+    
+    let mut i = 1;
+    let mut new_path_buf;
+    let mut new_filename;
+    loop {
+        new_filename = if ext.is_empty() {
+            format!("{} {}", file_stem, i)
+        } else {
+            format!("{} {}.{}", file_stem, i, ext)
+        };
+        new_path_buf = parent.join(&new_filename);
+        if !new_path_buf.exists() {
+            break;
+        }
+        i += 1;
+    }
+
+    fs::copy(&full_path, &new_path_buf).map_err(|e| e.to_string())?;
+
+    let db_arc = state.db.lock().unwrap().clone();
+    let mut new_relative_path = String::new();
+    
+    if let Some(db) = db_arc {
+        let db_lock = db.lock().unwrap();
+        if let Ok(rel_path) = new_path_buf.strip_prefix(&db_lock.vault_path) {
+            new_relative_path = rel_path.to_string_lossy().replace("\\", "/");
+        } else {
+            new_relative_path = new_filename.clone();
+        }
+    }
+
+    Ok(FileMetadata {
+        id: "".to_string(), // Frontend fetchFiles will resolve real ID after watcher indexes it
+        path: new_relative_path,
+        filename: new_filename,
+        extension: if ext.is_empty() { None } else { Some(ext.to_string()) },
+        file_size: 0,
+        created_at: None,
+        modified_at: None,
+        mime_type: None,
+        is_hidden: false,
+        is_readonly: false,
+        is_directory: false,
+        tags: None,
+        custom_metadata: None,
+        word_count: Some(0),
+        reading_time: Some(0),
+        link_count: Some(0),
+        snippet: None,
+    })
+}
+
 #[tauri::command(rename = "app.get_global_config")]
 fn app_get_global_config(app: AppHandle) -> GlobalConfig {
     load_global_config(&app)
@@ -647,6 +709,59 @@ fn vault_get_file(state: tauri::State<AppState>, path: String) -> Result<Vec<u8>
     fs::read(&full_path).map_err(|e| e.to_string())
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceState {
+    pub active_file: Option<String>,
+    pub open_files_json: String,
+    pub cursor_state_json: String,
+    pub scroll_state_json: String,
+}
+
+#[tauri::command(rename = "vault.save_workspace_state")]
+fn vault_save_workspace_state(state: tauri::State<AppState>, vault_id: String, active_file: Option<String>, open_files_json: String, cursor_state_json: String, scroll_state_json: String) -> Result<(), String> {
+    let db_arc = state.db.lock().unwrap().clone();
+    if let Some(db) = db_arc {
+        let db_lock = db.lock().unwrap();
+        let now = Utc::now().to_rfc3339();
+        let id = uuid::Uuid::new_v4().to_string(); // we could use a single row per vault_id
+        db_lock.conn.execute(
+            "INSERT INTO workspace_state (id, vault_id, active_file, open_files_json, cursor_state_json, scroll_state_json, updated_at) 
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(vault_id) DO UPDATE SET 
+             active_file = excluded.active_file,
+             open_files_json = excluded.open_files_json,
+             cursor_state_json = excluded.cursor_state_json,
+             scroll_state_json = excluded.scroll_state_json,
+             updated_at = excluded.updated_at",
+            rusqlite::params![id, vault_id, active_file, open_files_json, cursor_state_json, scroll_state_json, now],
+        ).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    Err("Database not initialized".to_string())
+}
+
+#[tauri::command(rename = "vault.load_workspace_state")]
+fn vault_load_workspace_state(state: tauri::State<AppState>, vault_id: String) -> Result<WorkspaceState, String> {
+    let db_arc = state.db.lock().unwrap().clone();
+    if let Some(db) = db_arc {
+        let db_lock = db.lock().unwrap();
+        let mut stmt = db_lock.conn.prepare("SELECT active_file, open_files_json, cursor_state_json, scroll_state_json FROM workspace_state WHERE vault_id = ?1").map_err(|e| e.to_string())?;
+        let mut rows = stmt.query(rusqlite::params![vault_id]).map_err(|e| e.to_string())?;
+        
+        if let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            return Ok(WorkspaceState {
+                active_file: row.get(0).unwrap_or(None),
+                open_files_json: row.get(1).unwrap_or_else(|_| "[]".to_string()),
+                cursor_state_json: row.get(2).unwrap_or_else(|_| "{}".to_string()),
+                scroll_state_json: row.get(3).unwrap_or_else(|_| "{}".to_string()),
+            });
+        }
+        return Err("No workspace state found".to_string());
+    }
+    Err("Database not initialized".to_string())
+}
+
+
 #[tauri::command(rename = "vault.update_file_tags")]
 fn vault_update_file_tags(state: tauri::State<AppState>, path: String, tags: String) -> Result<(), String> {
     let db_arc = state.db.lock().unwrap().clone();
@@ -984,6 +1099,53 @@ fn vault_create_file_from_link(state: tauri::State<AppState>, name: String, pare
     })
 }
 
+#[derive(serde::Serialize)]
+pub struct HealthCheckReport {
+    pub total_files: i32,
+    pub broken_links: i32,
+    pub missing_index: i32,
+    pub orphan_records: i32,
+}
+
+#[tauri::command(rename = "vault.health_check")]
+fn vault_health_check(state: tauri::State<AppState>) -> Result<HealthCheckReport, String> {
+    let db_arc = state.db.lock().unwrap().clone();
+    if let Some(db) = db_arc {
+        let db_lock = db.lock().unwrap();
+        
+        let total_files: i32 = db_lock.conn.query_row("SELECT COUNT(*) FROM files WHERE extension = 'md' OR extension = 'txt'", [], |row| row.get(0)).unwrap_or(0);
+        
+        let broken_links: i32 = db_lock.conn.query_row("
+            SELECT COUNT(*) 
+            FROM file_links fl
+            LEFT JOIN files f ON f.path = fl.target_path OR f.filename = fl.target_title
+            WHERE f.id IS NULL
+        ", [], |row| row.get(0)).unwrap_or(0);
+
+        let missing_index: i32 = db_lock.conn.query_row("
+            SELECT COUNT(*) 
+            FROM files f
+            LEFT JOIN file_search fs ON f.id = fs.id
+            WHERE f.extension = 'md' AND fs.id IS NULL
+        ", [], |row| row.get(0)).unwrap_or(0);
+
+        let orphan_records: i32 = db_lock.conn.query_row("
+            SELECT COUNT(*) 
+            FROM file_links fl
+            LEFT JOIN files f ON f.path = fl.source_path
+            WHERE f.id IS NULL
+        ", [], |row| row.get(0)).unwrap_or(0);
+        
+        return Ok(HealthCheckReport {
+            total_files,
+            broken_links,
+            missing_index,
+            orphan_records,
+        });
+    }
+    Err("Database not initialized".to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1020,7 +1182,12 @@ pub fn run() {
             vault_autocomplete_links,
             vault_get_preview,
             vault_get_headings,
-            vault_create_file_from_link
+            vault_create_file_from_link,
+            vault_save_workspace_state,
+            vault_load_workspace_state,
+            vault_duplicate_note,
+            vault_batch_delete,
+            vault_health_check
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

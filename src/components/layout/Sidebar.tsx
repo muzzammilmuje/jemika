@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useAppStore, FileNode, FileMetadata } from '../../core/store/appStore';
 import { useShallow } from 'zustand/react/shallow';
-import { Search, Folder, FileText, ChevronRight, ChevronDown, Settings, Home, Network } from 'lucide-react';
+import { Search, Folder, FileText, ChevronRight, ChevronDown, Settings, Home, Network, FilePlus2 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { useSearchStore } from '../../core/store/searchStore';
 
@@ -159,6 +159,102 @@ export const Sidebar = () => {
     
     const [contextMenu, setContextMenu] = useState<{ x: number, y: number, node: FileNode | null } | null>(null);
     const [confirmHome, setConfirmHome] = useState(false);
+
+    const handleDuplicate = async () => {
+        if (!contextMenu?.node) return;
+        const state = useAppStore.getState();
+        if (contextMenu.node.type !== 'directory') {
+            try {
+                const newFile = await invoke<any>('vault.duplicate_note', { path: contextMenu.node.path });
+                // We don't need to manually update state, the file watcher will pick it up
+                // But we can trigger a fetch files to be safe
+                state.fetchFiles();
+            } catch (e) {
+                console.error("Duplicate failed", e);
+                alert("Failed to duplicate file: " + e);
+            }
+        }
+        setContextMenu(null);
+    };
+
+    const handleRenameNode = async () => {
+        if (!contextMenu?.node) return;
+        const oldName = contextMenu.node.filename;
+        const newName = prompt("Rename to:", oldName);
+        if (newName && newName !== oldName) {
+            const parentPath = contextMenu.node.path.substring(0, contextMenu.node.path.length - oldName.length - 1);
+            const newPath = parentPath ? `${parentPath}/${newName}` : newName;
+            try {
+                await invoke('vault.rename_path', { oldPath: contextMenu.node.path, newPath });
+                useAppStore.getState().fetchFiles();
+            } catch (e) {
+                console.error("Rename failed", e);
+                alert("Failed to rename: " + e);
+            }
+        }
+        setContextMenu(null);
+    };
+
+    const handleMoveNode = async () => {
+        if (!contextMenu?.node) return;
+        const oldPath = contextMenu.node.path;
+        const newParent = prompt(`Move '${contextMenu.node.filename}' to folder:\n(Leave empty for root, e.g., 'FolderA/FolderB')`, "");
+        
+        if (newParent !== null) {
+            let newPath = "";
+            if (newParent.trim() === "") {
+                newPath = contextMenu.node.filename;
+            } else {
+                newPath = `${newParent.trim()}/${contextMenu.node.filename}`;
+            }
+            
+            if (newPath !== oldPath) {
+                try {
+                    await invoke('vault.rename_path', { oldPath, newPath });
+                    useAppStore.getState().fetchFiles();
+                } catch (e) {
+                    console.error("Move failed", e);
+                    alert("Failed to move: " + e);
+                }
+            }
+        }
+        setContextMenu(null);
+    };
+
+    const handleDeleteNode = async () => {
+        if (!contextMenu?.node) return;
+        
+        let pathsToDelete: string[] = [];
+        
+        if (selectedNodePaths && selectedNodePaths.has(contextMenu.node.path) && selectedNodePaths.size > 1) {
+            // Batch delete
+            pathsToDelete = Array.from(selectedNodePaths);
+        } else {
+            pathsToDelete = [contextMenu.node.path];
+        }
+
+        const confirmMsg = pathsToDelete.length > 1 
+            ? `Are you sure you want to delete ${pathsToDelete.length} items?`
+            : `Are you sure you want to delete '${contextMenu.node.filename}'?`;
+
+        if (confirm(confirmMsg)) {
+            try {
+                await invoke('vault.batch_delete', { paths: pathsToDelete });
+                const store = useAppStore.getState();
+                pathsToDelete.forEach(p => store.closeFile(p));
+                store.fetchFiles();
+            } catch (e) {
+                console.error("Delete failed", e);
+                alert("Failed to delete: " + e);
+            }
+        }
+        setContextMenu(null);
+    };
+
+    const copyToClipboard = (text: string) => {
+        navigator.clipboard.writeText(text);
+        setContextMenu(null);
+    };
 
     const getVisibleNodes = (nodes: FileNode[], expanded: Set<string>): string[] => {
         let visible: string[] = [];
@@ -343,12 +439,12 @@ export const Sidebar = () => {
                     <div className="p-2 pb-6">
                         <div className="text-xs font-semibold text-neutral-500 uppercase tracking-wider mb-2 px-2 mt-2">Explorer</div>
                         {files.length === 0 ? (
-                            <div className="px-4 py-12 text-center text-neutral-500 flex flex-col items-center">
-                                <div className="p-3 rounded-full bg-neutral-800/50 mb-3">
-                                    <Folder className="w-6 h-6 opacity-70" />
+                            <div className="p-4 flex flex-col items-center justify-center h-40 text-center animate-in fade-in duration-500">
+                                <div className="p-3 bg-neutral-800/50 rounded-full mb-3 transition-transform hover:scale-110 hover:bg-neutral-800 duration-300">
+                                    <FilePlus2 size={20} className="text-neutral-500 transition-colors hover:text-blue-400" />
                                 </div>
-                                <p className="text-sm font-medium text-neutral-400">Vault is empty</p>
-                                <p className="text-xs mt-1 max-w-[160px]">Right click to create files or folders.</p>
+                                <p className="text-sm font-medium text-neutral-300">Vault is empty</p>
+                                <p className="text-xs mt-1.5 max-w-[160px] text-neutral-500">Right click to create files or folders.</p>
                             </div>
                         ) : (
                             files.map((file, i) => (
@@ -434,15 +530,48 @@ export const Sidebar = () => {
                         <>
                             <div className="border-t border-neutral-700 my-1"></div>
                             <div 
-                                className={`px-3 py-1.5 hover:bg-red-500/20 text-red-400 cursor-pointer ${(selectedNodePaths?.size || 0) === 0 ? 'opacity-50 cursor-not-allowed' : ''}`}
-                                onClick={() => {
-                                    if ((selectedNodePaths?.size || 0) > 0) {
-                                        deleteSelectedItems();
-                                        setContextMenu(null);
-                                    }
-                                }}
+                                className="px-4 py-1.5 hover:bg-neutral-700 cursor-pointer text-neutral-200"
+                                onClick={handleRenameNode}
                             >
-                                {(selectedNodePaths?.size || 0) > 1 ? `Move ${selectedNodePaths.size} items to Trash` : 'Move to Trash'}
+                                Rename
+                            </div>
+                            <div 
+                                className="px-4 py-1.5 hover:bg-neutral-700 cursor-pointer text-neutral-200"
+                                onClick={handleMoveNode}
+                            >
+                                Move
+                            </div>
+                            <div 
+                                className="px-4 py-1.5 hover:bg-neutral-700 cursor-pointer text-neutral-200"
+                                onClick={handleDuplicateNode}
+                            >
+                                Duplicate
+                            </div>
+                            {!contextMenu.node.type || contextMenu.node.type === 'file' ? (
+                                <>
+                                    <div 
+                                        className="px-4 py-1.5 hover:bg-neutral-700 cursor-pointer text-neutral-200"
+                                        onClick={() => copyToClipboard(contextMenu.node?.path || '')}
+                                    >
+                                        Copy Path
+                                    </div>
+                                    <div 
+                                        className="px-4 py-1.5 hover:bg-neutral-700 cursor-pointer text-neutral-200"
+                                        onClick={() => {
+                                            const name = contextMenu.node?.filename.replace(/\.md$/, '') || '';
+                                            copyToClipboard(`[[${name}]]`);
+                                        }}
+                                    >
+                                        Copy WikiLink
+                                    </div>
+                                </>
+                            ) : null}
+                            <div className="border-t border-neutral-700 my-1"></div>
+                            <div 
+                                className="px-4 py-1.5 hover:bg-red-600 cursor-pointer text-red-400 hover:text-white"
+                                onClick={handleDeleteNode}
+                            >
+                                {selectedNodePaths?.has(contextMenu.node.path) && selectedNodePaths.size > 1 ? `Delete ${selectedNodePaths.size} items` : 'Delete'}
                             </div>
                         </>
                     )}

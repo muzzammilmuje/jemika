@@ -178,6 +178,40 @@ impl Database {
             )?;
         }
 
+        let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version == 7 {
+            // Version 7 -> 8: Add templates and workspace_state for Sprint 13
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS templates (
+                    id TEXT PRIMARY KEY,
+                    vault_id TEXT,
+                    name TEXT NOT NULL,
+                    path TEXT NOT NULL UNIQUE,
+                    created_at DATETIME,
+                    updated_at DATETIME
+                 );
+                 
+                 CREATE TABLE IF NOT EXISTS workspace_state (
+                    id TEXT PRIMARY KEY,
+                    vault_id TEXT UNIQUE,
+                    active_file TEXT,
+                    open_files_json TEXT NOT NULL,
+                    cursor_state_json TEXT NOT NULL,
+                    updated_at DATETIME
+                 );
+                 PRAGMA user_version = 8;",
+            )?;
+        }
+
+        let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version == 8 {
+            // Version 8 -> 9: Add scroll_state_json to workspace_state
+            conn.execute_batch(
+                "ALTER TABLE workspace_state ADD COLUMN scroll_state_json TEXT NOT NULL DEFAULT '{}';
+                 PRAGMA user_version = 9;",
+            )?;
+        }
+
         // Just in case we upgraded to 4 previously on a machine with FTS5, but now we don't have it
         if version >= 4 && !fts_enabled {
             println!("Warning: Database expects FTS5 but it is not available.");

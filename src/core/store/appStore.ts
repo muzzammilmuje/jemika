@@ -142,6 +142,14 @@ interface AppState {
     // Metadata
     updateFileTags: (id: string, path: string, tags: string[]) => Promise<void>;
     updateFileCustomMetadata: (id: string, path: string, metadata: Record<string, any>) => Promise<void>;
+    
+    // Workspace State
+    cursorCache: Record<string, number>;
+    scrollCache: Record<string, number>;
+    updateCursorState: (fileId: string, position: number) => void;
+    updateScrollState: (fileId: string, position: number) => void;
+    saveWorkspaceState: () => Promise<void>;
+    loadWorkspaceState: (vaultId: string) => Promise<void>;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -161,6 +169,50 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     fileLinks: null,
     graphData: null,
+    cursorCache: {},
+    scrollCache: {},
+
+    updateCursorState: (fileId: string, position: number) => {
+        set(state => ({
+            cursorCache: { ...state.cursorCache, [fileId]: position }
+        }));
+    },
+    
+    updateScrollState: (fileId: string, position: number) => {
+        set(state => ({
+            scrollCache: { ...state.scrollCache, [fileId]: position }
+        }));
+    },
+
+    saveWorkspaceState: async () => {
+        const state = get();
+        if (!state.activeVault) return;
+        try {
+            await invoke('vault.save_workspace_state', {
+                vaultId: state.activeVault.id,
+                activeFile: state.activeFile ? state.activeFile.id : null,
+                openFilesJson: JSON.stringify(state.openFiles),
+                cursorStateJson: JSON.stringify(state.cursorCache),
+                scrollStateJson: JSON.stringify(state.scrollCache)
+            });
+        } catch (e) {
+            console.error("Failed to save workspace state", e);
+        }
+    },
+
+    loadWorkspaceState: async (vaultId: string) => {
+        try {
+            const state = await invoke<{ active_file: string | null, open_files_json: string, cursor_state_json: string, scroll_state_json: string }>('vault.load_workspace_state', { vaultId });
+            const openFiles = JSON.parse(state.open_files_json);
+            const cursorCache = JSON.parse(state.cursor_state_json);
+            const scrollCache = JSON.parse(state.scroll_state_json);
+            const activeFile = openFiles.find((f: FileMetadata) => f.id === state.active_file) || (openFiles.length > 0 ? openFiles[0] : null);
+            
+            set({ openFiles, cursorCache, scrollCache, activeFile });
+        } catch (e) {
+            console.log("No previous workspace state found or failed to load");
+        }
+    },
 
     selectNode: (path: string, multi?: boolean) => {
         if (multi) {
@@ -393,6 +445,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                     try {
                         const result = await invoke<VaultOpenResult>('vault.open', { path: lastVault.path });
                         set({ activeVault: result.metadata, globalConfig: result.config, isLoading: false });
+                        await get().loadWorkspaceState(result.metadata.id);
                         get().fetchFiles();
                         return;
                     } catch (e: any) {
@@ -437,6 +490,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                 set({ isLoading: true });
                 const result = await invoke<VaultOpenResult>('vault.open', { path: selected });
                 set({ activeVault: result.metadata, globalConfig: result.config, isLoading: false });
+                await get().loadWorkspaceState(result.metadata.id);
                 get().fetchFiles();
             }
         } catch (e: any) {
@@ -449,6 +503,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             set({ isLoading: true });
             const result = await invoke<VaultOpenResult>('vault.open', { path });
             set({ activeVault: result.metadata, globalConfig: result.config, isLoading: false });
+            await get().loadWorkspaceState(result.metadata.id);
             get().fetchFiles();
         } catch (e: any) {
             set({ error: e.toString(), isLoading: false });
@@ -463,6 +518,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (!openFiles.find(f => f.id === file.id)) {
             set({ openFiles: [...openFiles, file] });
         }
+        get().saveWorkspaceState();
     },
 
     closeFile: (id: string) => {
@@ -471,6 +527,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (get().activeFile?.id === id) {
             set({ activeFile: openFiles.length > 0 ? openFiles[0] : null });
         }
+        get().saveWorkspaceState();
     },
 
     reindex: async () => {

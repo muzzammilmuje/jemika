@@ -4,9 +4,15 @@ import "./wikilink.css";
 import { PanelFactory } from "./components/layout/PanelFactory";
 import { SettingsModal } from "./components/layout/SettingsModal";
 import { SearchModal } from "./components/layout/SearchModal";
+import { CommandPaletteModal } from "./components/layout/CommandPaletteModal";
+import { QuickOpenModal } from "./components/layout/QuickOpenModal";
 import { VaultSelector } from "./components/VaultSelector";
 import { useAppStore } from "./core/store/appStore";
 import { useSearchStore } from "./core/store/searchStore";
+import { CommandService } from "./commands/CommandService";
+
+// Initialize commands
+CommandService.initialize();
 
 function App() {
   const { activeVault } = useAppStore();
@@ -48,10 +54,25 @@ function App() {
       }
 
       // Global Search
-      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'p' || e.key.toLowerCase() === 'k')) {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         if (state.activeVault) {
             useSearchStore.getState().setSearchOpen(true);
+        }
+      }
+
+      // Command Palette
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        if (state.activeVault) {
+            // We will trigger Command Palette state
+            window.dispatchEvent(new CustomEvent('open-command-palette'));
+        }
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        if (state.activeVault) {
+            // Trigger Quick Open
+            window.dispatchEvent(new CustomEvent('open-quick-open'));
         }
       }
 
@@ -66,6 +87,8 @@ function App() {
       {activeVault ? <PanelFactory /> : <VaultSelector />}
       <SettingsModal />
       <SearchModal />
+      <CommandPaletteModal />
+      <QuickOpenModal />
     </div>
   );
 }
