@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { listen } from '@tauri-apps/api/event';
+import { useSearchStore } from './searchStore';
+import { searchService } from '../search/searchService';
 
 export interface RecentVault {
     id: string;
@@ -16,6 +18,8 @@ export interface GlobalConfig {
     theme: string;
     window_width: number;
     window_height: number;
+    default_new_note_location?: string;
+    auto_save_interval?: number;
 }
 
 export interface VaultMetadata {
@@ -37,12 +41,45 @@ export interface FileMetadata {
     is_hidden: boolean;
     is_readonly: boolean;
     is_directory: boolean;
+    tags?: string | null;
+    custom_metadata?: string | null;
+    snippet?: string;
 }
 
 export interface FileNode {
     name: string;
+    path: string;
     type: string;
     children?: FileNode[];
+}
+
+export interface FileLinkInfo {
+    path: string;
+    filename: string;
+    link_type: string | null;
+}
+
+export interface FileLinksResponse {
+    incoming: FileLinkInfo[];
+    outgoing: FileLinkInfo[];
+}
+
+export interface GraphNode {
+    id: string;
+    title: string;
+    tags: string | null;
+    metadata: string | null;
+}
+
+export interface GraphEdge {
+    source: string;
+    target: string;
+    link_type: string | null;
+}
+
+export interface GraphDataResponse {
+    nodes: GraphNode[];
+    edges: GraphEdge[];
 }
 
 interface VaultOpenResult {
@@ -59,25 +96,53 @@ interface AppState {
     files: FileNode[];
     indexProgress: number | null;
     lastSyncTime: number | null;
+    listenersInitialized: boolean;
 
     activeFile: FileMetadata | null;
     openFiles: FileMetadata[];
-    searchResults: FileMetadata[];
-    searchQuery: string;
+    selectedNodePaths: Set<string>;
+    lastSelectedNodePath: string | null;
+    isSettingsOpen: boolean;
+    
+    fileLinks: FileLinksResponse | null;
+    graphData: GraphDataResponse | null;
     
     // Actions
     loadInitialState: () => Promise<void>;
     createVault: () => Promise<void>;
     openVault: () => Promise<void>;
     openRecentVault: (path: string) => Promise<void>;
-    closeVault: () => void;
+    closeVault: () => Promise<void>;
     initListeners: () => Promise<void>;
     fetchFiles: () => Promise<void>;
     
     setActiveFile: (file: FileMetadata) => void;
+    selectNode: (path: string, multi?: boolean) => void;
+    toggleNodeSelection: (path: string) => void;
+    selectRange: (path: string, visibleNodes: string[]) => void;
+    clearSelection: () => void;
     closeFile: (id: string) => void;
-    search: (query: string) => Promise<void>;
-    reindex: () => Promise<void>;
+    fetchFileLinks: (path: string) => Promise<void>;
+    fetchGraphData: () => Promise<void>;
+    
+    setSettingsOpen: (open: boolean) => void;
+    updateGlobalConfig: (config: GlobalConfig) => Promise<void>;
+    renameRecentVault: (id: string, newName: string) => Promise<void>;
+    removeRecentVault: (id: string) => Promise<void>;
+
+    // Document Management
+    expandedFolders: Set<string>;
+    dirtyFiles: Record<string, string>; // Maps file.id to dirty content
+    toggleFolder: (path: string) => void;
+    updateFileContent: (id: string, content: string) => void;
+    saveFile: (id: string, path: string, content: string) => Promise<void>;
+    createNode: (parentPath: string, name: string, isDir: boolean) => Promise<void>;
+    renameNode: (oldPath: string, newPath: string) => Promise<void>;
+    deleteNodes: (paths: string[], isDirMap: Record<string, boolean>) => Promise<void>;
+    
+    // Metadata
+    updateFileTags: (id: string, path: string, tags: string[]) => Promise<void>;
+    updateFileCustomMetadata: (id: string, path: string, metadata: Record<string, any>) => Promise<void>;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -88,10 +153,185 @@ export const useAppStore = create<AppState>((set, get) => ({
     files: [],
     indexProgress: null,
     lastSyncTime: null,
+    listenersInitialized: false,
     activeFile: null,
     openFiles: [],
-    searchResults: [],
-    searchQuery: "",
+    selectedNodePaths: new Set(),
+    lastSelectedNodePath: null,
+    isSettingsOpen: false,
+
+    fileLinks: null,
+    graphData: null,
+
+    selectNode: (path: string, multi?: boolean) => {
+        if (multi) {
+            const newSelection = new Set(get().selectedNodePaths);
+            newSelection.add(path);
+            set({ selectedNodePaths: newSelection, lastSelectedNodePath: path });
+        } else {
+            set({ selectedNodePaths: new Set([path]), lastSelectedNodePath: path });
+        }
+    },
+    
+    toggleNodeSelection: (path: string) => {
+        const newSelection = new Set(get().selectedNodePaths);
+        if (newSelection.has(path)) {
+            newSelection.delete(path);
+        } else {
+            newSelection.add(path);
+        }
+        set({ selectedNodePaths: newSelection, lastSelectedNodePath: path });
+    },
+    
+    selectRange: (path: string, visibleNodes: string[]) => {
+        const lastSelected = get().lastSelectedNodePath;
+        if (!lastSelected) {
+            set({ selectedNodePaths: new Set([path]), lastSelectedNodePath: path });
+            return;
+        }
+        
+        const lastIdx = visibleNodes.indexOf(lastSelected);
+        const currIdx = visibleNodes.indexOf(path);
+        
+        if (lastIdx === -1 || currIdx === -1) {
+            set({ selectedNodePaths: new Set([path]), lastSelectedNodePath: path });
+            return;
+        }
+        
+        const start = Math.min(lastIdx, currIdx);
+        const end = Math.max(lastIdx, currIdx);
+        
+        const newSelection = new Set(get().selectedNodePaths);
+        for (let i = start; i <= end; i++) {
+            newSelection.add(visibleNodes[i]);
+        }
+        set({ selectedNodePaths: newSelection, lastSelectedNodePath: path });
+    },
+    
+    clearSelection: () => {
+        set({ selectedNodePaths: new Set(), lastSelectedNodePath: null });
+    },
+
+    // Document Management
+    expandedFolders: new Set<string>(),
+    dirtyFiles: {},
+
+    toggleFolder: (path: string) => {
+        const newExpanded = new Set(get().expandedFolders);
+        if (newExpanded.has(path)) {
+            newExpanded.delete(path);
+        } else {
+            newExpanded.add(path);
+        }
+        set({ expandedFolders: newExpanded });
+    },
+
+    updateFileContent: (id: string, content: string) => {
+        set((state) => ({
+            dirtyFiles: { ...state.dirtyFiles, [id]: content }
+        }));
+    },
+
+    saveFile: async (id: string, path: string, content: string) => {
+        try {
+            await invoke('vault.write', { path, content });
+            
+            // Re-fetch metadata if needed or rely on watcher to update lastSyncTime
+            const newDirtyFiles = { ...get().dirtyFiles };
+            delete newDirtyFiles[id];
+            set({ dirtyFiles: newDirtyFiles });
+            
+            // Manually fetch files if watcher doesn't catch it fast enough
+            get().fetchFiles();
+        } catch (e) {
+            console.error("Failed to save file", e);
+        }
+    },
+
+    createNode: async (parentPath: string, name: string, isDir: boolean) => {
+        try {
+            // Basic sanitization
+            const safeName = name.replace(/[<>:"/\\|?*]/g, '');
+            if (!safeName) return;
+
+            // Simple join (could use a robust path join based on OS, assuming forward slash for simplicity or using Tauri's path module)
+            const sep = parentPath.includes('\\') ? '\\' : '/';
+            // ensure parentPath doesn't end with sep
+            const cleanParent = parentPath.endsWith(sep) ? parentPath.slice(0, -1) : parentPath;
+            const newPath = cleanParent ? `${cleanParent}${sep}${safeName}` : safeName;
+            
+            if (isDir) {
+                await invoke('vault.create_dir', { path: newPath });
+            } else {
+                await invoke('vault.create_file', { path: newPath });
+            }
+            // Expand the parent folder
+            const newExpanded = new Set(get().expandedFolders);
+            newExpanded.add(parentPath);
+            set({ expandedFolders: newExpanded });
+
+            // Watcher will refresh, but we can proactively trigger
+            get().fetchFiles();
+        } catch (e) {
+            console.error("Failed to create node", e);
+        }
+    },
+
+    renameNode: async (oldPath: string, newPath: string) => {
+        try {
+            await invoke('vault.rename_path', { oldPath, newPath });
+            get().fetchFiles();
+        } catch (e) {
+            console.error("Failed to rename node", e);
+        }
+    },
+
+    deleteNodes: async (paths: string[], isDirMap: Record<string, boolean>) => {
+        try {
+            // Delete sequentially to avoid filesystem race conditions
+            for (const path of paths) {
+                await invoke('vault.delete_path', { path, isDir: !!isDirMap[path] });
+            }
+            
+            // Clean up state
+            let openFiles = get().openFiles;
+            let activeFile = get().activeFile;
+            let dirtyFiles = { ...get().dirtyFiles };
+            
+            for (const path of paths) {
+                openFiles = openFiles.filter(f => f.path !== path && !f.path.startsWith(path + '/'));
+                const isActiveDeleted = activeFile && (activeFile.path === path || activeFile.path.startsWith(path + '/'));
+                if (isActiveDeleted) {
+                    activeFile = openFiles.length > 0 ? openFiles[openFiles.length - 1] : null;
+                }
+                
+                for (const key of Object.keys(dirtyFiles)) {
+                    const openFile = get().openFiles.find(f => f.id === key);
+                    if (openFile && (openFile.path === path || openFile.path.startsWith(path + '/'))) {
+                        delete dirtyFiles[key];
+                    }
+                }
+            }
+            
+            set({ 
+                openFiles,
+                activeFile,
+                dirtyFiles,
+                selectedNodePaths: new Set(),
+                lastSelectedNodePath: null
+            });
+            
+            get().fetchFiles();
+            get().fetchGraphData();
+            if (activeFile) {
+                get().fetchFileLinks(activeFile.path);
+            } else {
+                set({ fileLinks: null });
+            }
+        } catch (e) {
+            console.error("Failed to delete nodes", e);
+        }
+    },
 
     initListeners: async () => {
         await listen<{ count: number }>('vault:index-progress', (event) => {
@@ -115,7 +355,22 @@ export const useAppStore = create<AppState>((set, get) => ({
         try {
             const files = await invoke<FileNode[]>('vault.get_files');
             set({ files });
-        } catch (e: any) {
+            
+            // Check if active file still exists
+            const active = get().activeFile;
+            if (active) {
+                const checkExists = (nodes: FileNode[], path: string): boolean => {
+                    for (const node of nodes) {
+                        if (node.path === path) return true;
+                        if (node.children && checkExists(node.children, path)) return true;
+                    }
+                    return false;
+                };
+                if (!checkExists(files, active.path)) {
+                    get().closeFile(active.id);
+                }
+            }
+        } catch (e) {
             console.error("Failed to fetch files:", e);
         }
     },
@@ -124,7 +379,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         try {
             set({ isLoading: true, error: null });
             
-            await get().initListeners();
+            // Only register listeners once — prevent duplicates on repeated calls
+            if (!get().listenersInitialized) {
+                await get().initListeners();
+                set({ listenersInitialized: true });
+            }
             
             const config = await invoke<GlobalConfig>('app.get_global_config');
             
@@ -199,6 +458,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     setActiveFile: (file: FileMetadata) => {
         set({ activeFile: file });
+        get().fetchFileLinks(file.path);
         // Optionally add to openFiles if not already there
         const openFiles = get().openFiles;
         if (!openFiles.find(f => f.id === file.id)) {
@@ -214,20 +474,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
     },
 
-    search: async (query: string) => {
-        if (!query.trim()) {
-            set({ searchResults: [] });
-            return;
-        }
-        try {
-            const searchResults = await invoke<FileMetadata[]>('vault.search', { query });
-            set({ searchResults });
-        } catch (e) {
-            console.error("Search failed", e);
-            set({ searchResults: [] });
-        }
-    },
-
     reindex: async () => {
         const activeVault = get().activeVault;
         if (!activeVault) return;
@@ -238,6 +484,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                 const vault = config.recent_vaults.find(v => v.id === config.last_opened_vault_id);
                 if (vault) {
                     await invoke('vault.reindex', { path: vault.path });
+                    await invoke('vault.rebuild_search_index');
                     get().fetchFiles();
                 }
             }
@@ -246,7 +493,123 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
     },
 
-    closeVault: () => {
-        set({ activeVault: null, files: [], indexProgress: null, activeFile: null, openFiles: [], searchResults: [], searchQuery: "" });
+    fetchFileLinks: async (path: string) => {
+        try {
+            const fileLinks = await invoke<FileLinksResponse>('vault.get_file_links', { path });
+            set({ fileLinks });
+        } catch (e) {
+            console.error("Failed to fetch file links", e);
+            set({ fileLinks: null });
+        }
+    },
+
+    fetchGraphData: async () => {
+        try {
+            const graphData = await invoke<GraphDataResponse>('vault.get_graph_data');
+            set({ graphData });
+        } catch (e) {
+            console.error("Failed to fetch graph data", e);
+            set({ graphData: null });
+        }
+    },
+
+    closeVault: async () => {
+        // Clear last_opened_vault_id so VaultSelector doesn't auto-reopen
+        try {
+            const config = get().globalConfig;
+            if (config) {
+                const updated = { ...config, last_opened_vault_id: null };
+                await invoke('app.update_config', { config: updated });
+                set({ 
+                    activeVault: null, files: [], indexProgress: null, 
+                    activeFile: null, openFiles: [], 
+                    isSettingsOpen: false,
+                    globalConfig: updated,
+                    selectedNodePaths: new Set(),
+                    lastSelectedNodePath: null
+                });
+            } else {
+                set({ 
+                    activeVault: null, files: [], indexProgress: null, 
+                    activeFile: null, openFiles: [], 
+                    isSettingsOpen: false 
+                });
+            }
+        } catch (e) {
+            console.error("Failed to clear vault config:", e);
+            // Fall back to just clearing frontend state
+            set({ 
+                activeVault: null, files: [], indexProgress: null, 
+                activeFile: null, openFiles: [], 
+                isSettingsOpen: false 
+            });
+        }
+    },
+    
+    setSettingsOpen: (open: boolean) => {
+        set({ isSettingsOpen: open });
+    },
+    
+    updateGlobalConfig: async (config: GlobalConfig) => {
+        try {
+            await invoke('app.update_config', { config });
+            set({ globalConfig: config });
+        } catch (e) {
+            console.error("Failed to update config", e);
+        }
+    },
+    
+    renameRecentVault: async (id: string, newName: string) => {
+        try {
+            const config = await invoke<GlobalConfig>('vault.rename_recent', { id, newName });
+            set({ globalConfig: config });
+        } catch (e) {
+            console.error("Failed to rename vault", e);
+        }
+    },
+    
+    removeRecentVault: async (id: string) => {
+        try {
+            const config = await invoke<GlobalConfig>('vault.remove_recent', { id });
+            set({ globalConfig: config });
+        } catch (e) {
+            console.error("Failed to remove vault from history", e);
+        }
+    },
+
+    updateFileTags: async (id: string, path: string, tags: string[]) => {
+        try {
+            const tagsJson = JSON.stringify(tags);
+            await invoke('vault.update_file_tags', { path, tags: tagsJson });
+            
+            set((state) => {
+                const updateMeta = (f: FileMetadata) => f.id === id ? { ...f, tags: tagsJson } : f;
+                return {
+                    openFiles: state.openFiles.map(updateMeta),
+                    activeFile: state.activeFile?.id === id ? updateMeta(state.activeFile) : state.activeFile
+                };
+            });
+        } catch (e) {
+            console.error("Failed to update tags", e);
+            throw e;
+        }
+    },
+
+    updateFileCustomMetadata: async (id: string, path: string, metadata: Record<string, any>) => {
+        try {
+            const metadataJson = JSON.stringify(metadata);
+            await invoke('vault.update_file_metadata', { path, metadata: metadataJson });
+            
+            set((state) => {
+                const updateMeta = (f: FileMetadata) => f.id === id ? { ...f, custom_metadata: metadataJson } : f;
+                return {
+                    openFiles: state.openFiles.map(updateMeta),
+                    activeFile: state.activeFile?.id === id ? updateMeta(state.activeFile) : state.activeFile
+                };
+            });
+        } catch (e) {
+            console.error("Failed to update custom metadata", e);
+            throw e;
+        }
     }
 }));

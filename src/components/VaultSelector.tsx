@@ -1,9 +1,11 @@
-import React, { useEffect } from 'react';
-import { FolderOpen, Plus, Folder, Clock, Loader2, HardDrive, Cloud } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { FolderOpen, Plus, Folder, Clock, Loader2, HardDrive, Cloud, Edit2, Trash2, Check, X } from 'lucide-react';
 import { useAppStore } from '../core/store/appStore';
 
 export const VaultSelector: React.FC = () => {
-    const { globalConfig, isLoading, loadInitialState, createVault, openVault, openRecentVault, error } = useAppStore();
+    const { globalConfig, isLoading, loadInitialState, createVault, openVault, openRecentVault, error, removeRecentVault, renameRecentVault } = useAppStore();
+    const [editingVaultId, setEditingVaultId] = useState<string | null>(null);
+    const [editingName, setEditingName] = useState("");
 
     useEffect(() => {
         loadInitialState();
@@ -100,25 +102,95 @@ export const VaultSelector: React.FC = () => {
                             <div className="space-y-3">
                                 {globalConfig?.recent_vaults && globalConfig.recent_vaults.length > 0 ? (
                                     globalConfig.recent_vaults.map((vault) => (
-                                        <button
+                                        <div
                                             key={vault.id}
-                                            onClick={() => openRecentVault(vault.path)}
-                                            disabled={isLoading}
-                                            className="w-full flex items-center gap-4 p-4 rounded-xl bg-white/5 border border-white/10 hover:bg-white/10 transition-all duration-200 text-left disabled:opacity-50"
+                                            className="w-full flex items-center gap-4 p-4 rounded-xl bg-white/5 border border-white/10 hover:bg-white/10 transition-all duration-200 text-left group"
                                         >
-                                            <div className="p-2 rounded-lg bg-white/5">
-                                                {getVaultIcon(vault.path)}
+                                            <div 
+                                                className="flex-1 flex items-center gap-4 min-w-0 cursor-pointer"
+                                                onClick={() => {
+                                                    if (editingVaultId !== vault.id) openRecentVault(vault.path);
+                                                }}
+                                            >
+                                                <div className="p-2 rounded-lg bg-white/5">
+                                                    {getVaultIcon(vault.path)}
+                                                </div>
+                                                <div className="flex-1 min-w-0">
+                                                    {editingVaultId === vault.id ? (
+                                                        <div className="flex items-center gap-2" onClick={e => e.stopPropagation()}>
+                                                            <input
+                                                                type="text"
+                                                                value={editingName}
+                                                                onChange={e => setEditingName(e.target.value)}
+                                                                className="bg-black/50 border border-blue-500 rounded px-2 py-1 text-sm text-white w-full outline-none"
+                                                                autoFocus
+                                                                onKeyDown={e => {
+                                                                    if (e.key === 'Enter') {
+                                                                        renameRecentVault(vault.id, editingName);
+                                                                        setEditingVaultId(null);
+                                                                    } else if (e.key === 'Escape') {
+                                                                        setEditingVaultId(null);
+                                                                    }
+                                                                }}
+                                                            />
+                                                            <button 
+                                                                onClick={() => {
+                                                                    renameRecentVault(vault.id, editingName);
+                                                                    setEditingVaultId(null);
+                                                                }}
+                                                                className="text-emerald-400 hover:text-emerald-300 p-1"
+                                                            >
+                                                                <Check size={16} />
+                                                            </button>
+                                                            <button 
+                                                                onClick={() => setEditingVaultId(null)}
+                                                                className="text-gray-400 hover:text-gray-300 p-1"
+                                                            >
+                                                                <X size={16} />
+                                                            </button>
+                                                        </div>
+                                                    ) : (
+                                                        <>
+                                                            <h3 className="font-medium text-gray-200 truncate">{vault.name}</h3>
+                                                            <p className="text-xs text-gray-500 truncate mt-1">
+                                                                {vault.path}
+                                                            </p>
+                                                        </>
+                                                    )}
+                                                </div>
+                                                {editingVaultId !== vault.id && (
+                                                    <div className="text-xs text-gray-500 whitespace-nowrap">
+                                                        {formatTime(vault.last_opened)}
+                                                    </div>
+                                                )}
                                             </div>
-                                            <div className="flex-1 min-w-0">
-                                                <h3 className="font-medium text-gray-200 truncate">{vault.name}</h3>
-                                                <p className="text-xs text-gray-500 truncate mt-1">
-                                                    {vault.path}
-                                                </p>
-                                            </div>
-                                            <div className="text-xs text-gray-500 whitespace-nowrap">
-                                                {formatTime(vault.last_opened)}
-                                            </div>
-                                        </button>
+                                            
+                                            {editingVaultId !== vault.id && (
+                                                <div className="opacity-0 group-hover:opacity-100 flex items-center gap-1 transition-opacity">
+                                                    <button
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            setEditingVaultId(vault.id);
+                                                            setEditingName(vault.name);
+                                                        }}
+                                                        className="p-2 text-gray-400 hover:text-blue-400 hover:bg-blue-500/20 rounded-lg transition-colors"
+                                                        title="Rename vault"
+                                                    >
+                                                        <Edit2 size={16} />
+                                                    </button>
+                                                    <button
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            removeRecentVault(vault.id);
+                                                        }}
+                                                        className="p-2 text-gray-400 hover:text-red-400 hover:bg-red-500/20 rounded-lg transition-colors"
+                                                        title="Remove from history"
+                                                    >
+                                                        <Trash2 size={16} />
+                                                    </button>
+                                                </div>
+                                            )}
+                                        </div>
                                     ))
                                 ) : (
                                     <div className="p-8 text-center rounded-xl border border-dashed border-white/10">

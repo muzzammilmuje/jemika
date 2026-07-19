@@ -134,17 +134,33 @@ pub fn start_watcher(
                                 is_dir
                             ]);
                             
+                            let (mut fm_tags, mut fm_meta): (Option<String>, Option<String>) = (None, None);
+                            let mut content = String::new();
+
+                            if !is_dir && (extension.as_deref() == Some("md") || extension.as_deref() == Some("txt")) {
+                                let text = fs::read_to_string(&path).unwrap_or_default();
+                                if extension.as_deref() == Some("md") {
+                                    let (body, t, m) = crate::indexer::parse_frontmatter(&text);
+                                    if t.is_some() || m.is_some() {
+                                        fm_tags = t.clone();
+                                        fm_meta = m.clone();
+                                        
+                                        let mut stmt_update_files = tx.prepare_cached(
+                                            "UPDATE files SET tags = COALESCE(?1, tags), custom_metadata = COALESCE(?2, custom_metadata) WHERE path = ?3"
+                                        ).unwrap();
+                                        let _ = stmt_update_files.execute(params![fm_tags, fm_meta, relative_path]);
+                                    }
+                                    content = body;
+                                } else {
+                                    content = text;
+                                }
+                            }
+                            
                             if fts_enabled {
                                 let mut stmt_get = tx.prepare_cached("SELECT id, tags, custom_metadata FROM files WHERE path = ?1").unwrap();
                                 let (actual_id, existing_tags, existing_metadata): (String, Option<String>, Option<String>) = stmt_get
-                                    .query_row(params![relative_path], |row| Ok((row.get(0).unwrap(), row.get(1).unwrap(), row.get(2).unwrap())))
+                                    .query_row(params![relative_path], |row| Ok((row.get(0).unwrap_or_default(), row.get(1).unwrap_or_default(), row.get(2).unwrap_or_default())))
                                     .unwrap_or((id, None, None));
-
-                                let content = if extension.as_deref() == Some("md") || extension.as_deref() == Some("txt") {
-                                    fs::read_to_string(&path).unwrap_or_default()
-                                } else {
-                                    String::new()
-                                };
 
                                 let serialized_metadata = existing_metadata.as_deref().map(crate::indexer::serialize_metadata).unwrap_or_default();
 

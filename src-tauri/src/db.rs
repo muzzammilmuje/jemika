@@ -1,10 +1,13 @@
 use rusqlite::{Connection, Result};
 use std::path::Path;
 
+pub const SEARCH_ENGINE_VERSION: i32 = 1;
+
 pub struct Database {
     pub conn: Connection,
     pub fts_enabled: bool,
     pub vault_path: std::path::PathBuf,
+    pub needs_reindex: bool,
 }
 
 impl Database {
@@ -147,10 +150,32 @@ impl Database {
             println!("Warning: Database expects FTS5 but it is not available.");
         }
 
+        // Search engine version tracking
+        let mut needs_reindex = false;
+        let stored_search_engine_version: rusqlite::Result<String> = conn.query_row(
+            "SELECT value_json FROM settings WHERE key = 'search_engine_version'",
+            [],
+            |row| row.get(0)
+        );
+
+        let stored_version = stored_search_engine_version
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(0);
+
+        if stored_version != SEARCH_ENGINE_VERSION {
+            needs_reindex = true;
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value_json) VALUES ('search_engine_version', ?1)",
+                rusqlite::params![SEARCH_ENGINE_VERSION.to_string()],
+            )?;
+        }
+
         Ok(Database { 
             conn, 
             fts_enabled,
             vault_path: vault_path.to_path_buf(),
+            needs_reindex,
         })
     }
 }

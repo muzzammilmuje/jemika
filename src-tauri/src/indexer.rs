@@ -29,6 +29,69 @@ pub fn serialize_metadata(json_str: &str) -> String {
     }
 }
 
+pub fn parse_frontmatter(content: &str) -> (String, Option<String>, Option<String>) {
+    if !content.starts_with("---\n") && !content.starts_with("---\r\n") {
+        return (content.to_string(), None, None);
+    }
+
+    let nl_len = if content.starts_with("---\r\n") { 5 } else { 4 };
+    let rest = &content[nl_len..];
+
+    let (frontmatter, body) = if let Some(idx) = rest.find("\n---") {
+        let fm = &rest[..idx];
+        let body_start = idx + 4;
+        let mut b = if body_start < rest.len() {
+            &rest[body_start..]
+        } else {
+            ""
+        };
+        if b.starts_with('\r') { b = &b[1..]; }
+        if b.starts_with('\n') { b = &b[1..]; }
+        (fm, b.to_string())
+    } else {
+        return (content.to_string(), None, None);
+    };
+
+    let parsed: Result<serde_yaml::Value, _> = serde_yaml::from_str(frontmatter);
+    match parsed {
+        Ok(serde_yaml::Value::Mapping(mut map)) => {
+            let tags_key = serde_yaml::Value::String("tags".to_string());
+            let tags_json = if let Some(tags_val) = map.remove(&tags_key) {
+                match tags_val {
+                    serde_yaml::Value::Sequence(seq) => {
+                        let tags: Vec<String> = seq.into_iter().filter_map(|v| v.as_str().map(String::from)).collect();
+                        serde_json::to_string(&tags).ok()
+                    }
+                    serde_yaml::Value::String(s) => {
+                        let tags: Vec<String> = s.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+                        serde_json::to_string(&tags).ok()
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+
+            let metadata_json = if !map.is_empty() {
+                let mut json_map = serde_json::Map::new();
+                for (k, v) in map {
+                    if let Some(k_str) = k.as_str() {
+                        if let Ok(json_v) = serde_json::to_value(v) {
+                            json_map.insert(k_str.to_string(), json_v);
+                        }
+                    }
+                }
+                serde_json::to_string(&json_map).ok()
+            } else {
+                None
+            };
+
+            (body, tags_json, metadata_json)
+        }
+        _ => (content.to_string(), None, None),
+    }
+}
+
 #[derive(Clone, Serialize)]
 struct IndexProgressPayload {
     count: usize,
@@ -45,9 +108,9 @@ pub fn perform_initial_index(
         "INSERT INTO files (
             id, path, filename, extension, last_modified, is_directory,
             file_size, created_at, modified_at, mime_type, is_hidden, is_readonly,
-            word_count, reading_time, link_count
+            word_count, reading_time, link_count, tags, custom_metadata
          )
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT(path) DO UPDATE SET 
             filename = excluded.filename,
             extension = excluded.extension,
@@ -61,7 +124,9 @@ pub fn perform_initial_index(
             is_readonly = excluded.is_readonly,
             word_count = excluded.word_count,
             reading_time = excluded.reading_time,
-            link_count = excluded.link_count",
+            link_count = excluded.link_count,
+            tags = COALESCE(excluded.tags, files.tags),
+            custom_metadata = COALESCE(excluded.custom_metadata, files.custom_metadata)",
     )?;
 
     // We will initialize regexes outside the loop for performance
@@ -137,20 +202,27 @@ pub fn perform_initial_index(
         let mut link_count = 0;
         let mut extracted_links = Vec::new();
 
+        let mut fm_tags = None;
+        let mut fm_meta = None;
+
         let content = if extension.as_deref() == Some("md") || extension.as_deref() == Some("txt") {
             let text = fs::read_to_string(path).unwrap_or_default();
             if extension.as_deref() == Some("md") {
-                word_count = text.split_whitespace().count() as i32;
+                let (body, t, m) = parse_frontmatter(&text);
+                fm_tags = t;
+                fm_meta = m;
+
+                word_count = body.split_whitespace().count() as i32;
                 reading_time = (word_count as f32 / 200.0).ceil() as i32;
                 
-                for cap in wiki_regex.captures_iter(&text) {
+                for cap in wiki_regex.captures_iter(&body) {
                     if let Some(m) = cap.get(1) {
                         let link = m.as_str().to_string();
                         let normalized_link = if link.ends_with(".md") { link } else { format!("{}.md", link) };
                         extracted_links.push((normalized_link, "wiki".to_string()));
                     }
                 }
-                for cap in md_regex.captures_iter(&text) {
+                for cap in md_regex.captures_iter(&body) {
                     if let Some(m) = cap.get(1) {
                         let link = m.as_str().to_string();
                         // Ignore external HTTP links for vault relationships
@@ -164,8 +236,10 @@ pub fn perform_initial_index(
                 extracted_links.sort();
                 extracted_links.dedup();
                 link_count = extracted_links.len() as i32;
+                body
+            } else {
+                text
             }
-            text
         } else {
             String::new()
         };
@@ -185,7 +259,9 @@ pub fn perform_initial_index(
             is_readonly,
             word_count,
             reading_time,
-            link_count
+            link_count,
+            fm_tags,
+            fm_meta
         ])?;
 
         // Process extracted links
@@ -209,11 +285,13 @@ pub fn perform_initial_index(
                 .query_row(params![relative_path], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
                 .unwrap_or((id, None, None));
 
-            let serialized_metadata = existing_metadata.as_deref().map(serialize_metadata).unwrap_or_default();
-
             // Clear old index
             let mut stmt_del_fts = tx.prepare_cached("DELETE FROM file_search WHERE path = ?1")?;
             stmt_del_fts.execute(params![relative_path])?;
+
+            let final_tags = existing_tags.or(fm_tags);
+            let final_metadata = existing_metadata.or(fm_meta);
+            let serialized_metadata = final_metadata.as_deref().map(serialize_metadata).unwrap_or_default();
 
             // Insert new FTS entry
             let mut stmt_fts = tx.prepare_cached(
@@ -225,7 +303,7 @@ pub fn perform_initial_index(
                 relative_path,
                 filename,
                 content,
-                existing_tags.unwrap_or_default(),
+                final_tags.unwrap_or_default(),
                 serialized_metadata
             ])?;
         }

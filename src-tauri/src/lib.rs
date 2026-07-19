@@ -27,11 +27,26 @@ fn initialize_vault_systems(app: &AppHandle, path_str: &str) -> Result<(), Strin
     // Init Database
     let mut database = Database::init(path).map_err(|e| format!("Failed to init DB: {}", e))?;
 
-    // Perform initial index
-    indexer::perform_initial_index(app, path, &mut database)
-        .map_err(|e| format!("Failed to index vault: {}", e))?;
+    if database.needs_reindex {
+        if database.fts_enabled {
+            let _ = database.conn.execute("DELETE FROM file_search", []);
+        }
+        database.needs_reindex = false; // Reset flag after handling
+    }
 
     let db_arc = Arc::new(Mutex::new(database));
+
+    // Perform initial index in background so we don't block the UI
+    let app_clone = app.clone();
+    let db_clone = db_arc.clone();
+    let path_buf = path.to_path_buf();
+    tauri::async_runtime::spawn(async move {
+        if let Ok(mut db_lock) = db_clone.lock() {
+            if let Err(e) = indexer::perform_initial_index(&app_clone, &path_buf, &mut db_lock) {
+                eprintln!("Failed to index vault: {}", e);
+            }
+        }
+    });
 
     // Start Watcher
     let watcher = start_watcher(path.to_path_buf(), db_arc.clone(), app.clone())
@@ -133,7 +148,7 @@ fn vault_rename_path(state: tauri::State<AppState>, old_path: String, new_path: 
             {
                 let mut stmt_links = tx.prepare("SELECT source_path FROM file_links WHERE target_path = ?1 OR target_path = ?2").unwrap();
                 let mut rows = stmt_links.query(rusqlite::params![old_path, old_no_ext]).unwrap();
-                while let Some(row) = rows.next().unwrap() {
+                while let Ok(Some(row)) = rows.next() {
                     let source: String = row.get(0).unwrap();
                     linking_files.push(source);
                 }
@@ -445,62 +460,114 @@ pub struct FileMetadata {
     pub snippet: Option<String>,
 }
 
+#[derive(serde::Deserialize, Debug)]
+pub struct SearchFilters {
+    pub tags: Option<Vec<String>>,
+    pub folders: Option<Vec<String>>,
+    pub metadata: Option<std::collections::HashMap<String, String>>,
+}
+
+#[derive(serde::Deserialize, Debug)]
+pub struct SearchPagination {
+    pub limit: Option<i32>,
+    pub offset: Option<i32>,
+}
+
+#[derive(serde::Deserialize, Debug)]
+pub struct SearchQuery {
+    pub text: Option<String>,
+    pub filters: Option<SearchFilters>,
+    pub pagination: Option<SearchPagination>,
+    pub sorting: Option<String>,
+}
+
 #[tauri::command(rename = "vault.search")]
-fn vault_search(state: tauri::State<AppState>, query: String) -> Result<Vec<FileMetadata>, String> {
+fn vault_search(state: tauri::State<AppState>, query: SearchQuery) -> Result<Vec<FileMetadata>, String> {
     let db_arc = state.db.lock().unwrap().clone();
     if let Some(db_mutex) = db_arc {
         let db_lock = db_mutex.lock().unwrap();
 
         let mut results = Vec::new();
+        let limit = query.pagination.as_ref().and_then(|p| p.limit).unwrap_or(50);
+        let offset = query.pagination.as_ref().and_then(|p| p.offset).unwrap_or(0);
 
         if db_lock.fts_enabled {
-            // FTS query parsing logic
-            // E.g., convert "tag:abc" to "tags:abc" for FTS5
-            let fts_query = query.replace("tag:", "tags:").replace("project:", "custom_metadata:project:");
+            let mut fts_parts = Vec::new();
 
-            let fts_stmt = match db_lock.conn.prepare("
-                SELECT f.id, f.path, f.filename, f.extension, f.file_size, f.created_at, f.modified_at, f.mime_type, f.is_hidden, f.is_readonly, f.is_directory, f.tags, f.custom_metadata, f.word_count, f.reading_time, f.link_count,
-                       snippet(file_search, 3, '<b>', '</b>', '...', 64) as snippet
-                FROM file_search fs
-                JOIN files f ON f.id = fs.id
-                WHERE file_search MATCH ?1
-                ORDER BY rank
-                LIMIT 50
-            ") {
-                Ok(stmt) => Some(stmt),
-                Err(_) => None,
-            };
+            if let Some(text) = &query.text {
+                if !text.trim().is_empty() {
+                    let words: Vec<String> = text.trim().split_whitespace().map(|w| format!("\"{}*\"", w)).collect();
+                    fts_parts.push(format!("({})", words.join(" ")));
+                }
+            }
 
-            if let Some(mut stmt) = fts_stmt {
-                if let Ok(mut rows) = stmt.query(rusqlite::params![fts_query]) {
-                    while let Some(row) = rows.next().unwrap_or(None) {
-                        results.push(FileMetadata {
-                            id: row.get(0).unwrap_or_default(),
-                            path: row.get(1).unwrap_or_default(),
-                            filename: row.get(2).unwrap_or_default(),
-                            extension: row.get(3).unwrap_or_default(),
-                            file_size: row.get(4).unwrap_or_default(),
-                            created_at: row.get(5).unwrap_or_default(),
-                            modified_at: row.get(6).unwrap_or_default(),
-                            mime_type: row.get(7).unwrap_or_default(),
-                            is_hidden: row.get(8).unwrap_or_default(),
-                            is_readonly: row.get(9).unwrap_or_default(),
-                            is_directory: row.get(10).unwrap_or_default(),
-                            tags: row.get(11).unwrap_or_default(),
-                            custom_metadata: row.get(12).unwrap_or_default(),
-                            word_count: row.get(13).unwrap_or_default(),
-                            reading_time: row.get(14).unwrap_or_default(),
-                            link_count: row.get(15).unwrap_or_default(),
-                            snippet: row.get(16).unwrap_or(None),
-                        });
+            if let Some(filters) = &query.filters {
+                if let Some(tags) = &filters.tags {
+                    if !tags.is_empty() {
+                        let tag_str = tags.iter().map(|t| format!("\"{}\"", t)).collect::<Vec<_>>().join(" OR ");
+                        fts_parts.push(format!("tags:({})", tag_str));
                     }
-                    return Ok(results);
+                }
+                if let Some(folders) = &filters.folders {
+                    if !folders.is_empty() {
+                        let folder_str = folders.iter().map(|f| format!("\"{}*\"", f)).collect::<Vec<_>>().join(" OR ");
+                        fts_parts.push(format!("path:({})", folder_str));
+                    }
+                }
+                if let Some(metadata) = &filters.metadata {
+                    if !metadata.is_empty() {
+                        let mut meta_parts = Vec::new();
+                        for (k, v) in metadata {
+                            meta_parts.push(format!("custom_metadata:(\"{}\" \"{}\")", k, v));
+                        }
+                        fts_parts.push(format!("({})", meta_parts.join(" AND ")));
+                    }
+                }
+            }
+
+            if !fts_parts.is_empty() {
+                let fts_query = fts_parts.join(" AND ");
+                let stmt_str = format!("
+                    SELECT f.id, f.path, f.filename, f.extension, f.file_size, f.created_at, f.modified_at, f.mime_type, f.is_hidden, f.is_readonly, f.is_directory, f.tags, f.custom_metadata, f.word_count, f.reading_time, f.link_count,
+                           snippet(file_search, 3, '<b>', '</b>', '...', 64) as snippet
+                    FROM file_search fs
+                    JOIN files f ON f.id = fs.id
+                    WHERE file_search MATCH ?1
+                    ORDER BY bm25(file_search)
+                    LIMIT {} OFFSET {}
+                ", limit, offset);
+
+                if let Ok(mut stmt) = db_lock.conn.prepare(&stmt_str) {
+                    if let Ok(mut rows) = stmt.query(rusqlite::params![fts_query]) {
+                        while let Ok(Some(row)) = rows.next() {
+                            results.push(FileMetadata {
+                                id: row.get(0).unwrap_or_default(),
+                                path: row.get(1).unwrap_or_default(),
+                                filename: row.get(2).unwrap_or_default(),
+                                extension: row.get(3).unwrap_or_default(),
+                                file_size: row.get(4).unwrap_or_default(),
+                                created_at: row.get(5).unwrap_or_default(),
+                                modified_at: row.get(6).unwrap_or_default(),
+                                mime_type: row.get(7).unwrap_or_default(),
+                                is_hidden: row.get(8).unwrap_or_default(),
+                                is_readonly: row.get(9).unwrap_or_default(),
+                                is_directory: row.get(10).unwrap_or_default(),
+                                tags: row.get(11).unwrap_or_default(),
+                                custom_metadata: row.get(12).unwrap_or_default(),
+                                word_count: row.get(13).unwrap_or_default(),
+                                reading_time: row.get(14).unwrap_or_default(),
+                                link_count: row.get(15).unwrap_or_default(),
+                                snippet: row.get(16).unwrap_or(None),
+                            });
+                        }
+                        return Ok(results);
+                    }
                 }
             }
         }
 
-        // Fallback to basic LIKE search
-        let mut stmt = db_lock.conn.prepare("
+        let text = query.text.unwrap_or_default();
+        let stmt_str = format!("
             SELECT id, path, filename, extension, file_size, created_at, modified_at, mime_type, is_hidden, is_readonly, is_directory, tags, custom_metadata, word_count, reading_time, link_count 
             FROM files 
             WHERE filename LIKE ?1 OR path LIKE ?1
@@ -512,12 +579,14 @@ fn vault_search(state: tauri::State<AppState>, query: String) -> Result<Vec<File
                     ELSE 4
                 END,
                 is_directory DESC, filename ASC
-            LIMIT 50
-        ").map_err(|e| e.to_string())?;
+            LIMIT {} OFFSET {}
+        ", limit, offset);
 
-        let q_contains = format!("%{}%", query);
-        let q_exact = query.clone();
-        let q_prefix = format!("{}%", query);
+        let mut stmt = db_lock.conn.prepare(&stmt_str).map_err(|e| e.to_string())?;
+
+        let q_contains = format!("%{}%", text);
+        let q_exact = text.clone();
+        let q_prefix = format!("{}%", text);
 
         let mut rows = stmt
             .query(rusqlite::params![q_contains, q_exact, q_prefix])
@@ -660,6 +729,26 @@ fn vault_reindex(
     Err("Database not initialized".to_string())
 }
 
+#[tauri::command(rename = "vault.rebuild_search_index")]
+fn vault_rebuild_search_index(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+) -> Result<(), String> {
+    let db_arc = state.db.lock().unwrap().clone();
+    
+    if let Some(db_lock) = db_arc {
+        let mut db = db_lock.lock().unwrap();
+        if db.fts_enabled {
+            let _ = db.conn.execute("DELETE FROM file_search", []);
+        }
+        let vault_path = db.vault_path.clone();
+        indexer::perform_initial_index(&app, &vault_path, &mut db)
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    Err("Database not initialized".to_string())
+}
+
 #[derive(serde::Serialize)]
 pub struct FileLinkInfo {
     pub path: String,
@@ -696,7 +785,7 @@ fn vault_get_file_links(state: tauri::State<AppState>, path: String) -> Result<F
             .to_string();
 
         let mut rows = stmt_in.query(rusqlite::params![path, format!("{}.md", path_no_ext)]).unwrap();
-        while let Some(row) = rows.next().unwrap() {
+        while let Ok(Some(row)) = rows.next() {
             incoming.push(FileLinkInfo {
                 path: row.get(0).unwrap_or_default(),
                 filename: row.get(1).unwrap_or_else(|_| "Unknown".to_string()),
@@ -712,7 +801,7 @@ fn vault_get_file_links(state: tauri::State<AppState>, path: String) -> Result<F
         ").unwrap();
 
         let mut rows = stmt_out.query(rusqlite::params![path]).unwrap();
-        while let Some(row) = rows.next().unwrap() {
+        while let Ok(Some(row)) = rows.next() {
             let target_path: String = row.get(0).unwrap_or_default();
             let filename = row.get(1).unwrap_or_else(|_| {
                 std::path::Path::new(&target_path)
@@ -765,7 +854,7 @@ fn vault_get_graph_data(state: tauri::State<AppState>) -> Result<GraphDataRespon
 
         let mut stmt_nodes = db_lock.conn.prepare("SELECT path, filename, tags, custom_metadata FROM files WHERE extension = 'md' OR extension = 'txt'").unwrap();
         let mut rows = stmt_nodes.query([]).unwrap();
-        while let Some(row) = rows.next().unwrap() {
+        while let Ok(Some(row)) = rows.next() {
             nodes.push(GraphNode {
                 id: row.get(0).unwrap_or_default(),
                 title: row.get(1).unwrap_or_default(),
@@ -776,7 +865,7 @@ fn vault_get_graph_data(state: tauri::State<AppState>) -> Result<GraphDataRespon
 
         let mut stmt_edges = db_lock.conn.prepare("SELECT source_path, target_path, link_type FROM file_links").unwrap();
         let mut rows = stmt_edges.query([]).unwrap();
-        while let Some(row) = rows.next().unwrap() {
+        while let Ok(Some(row)) = rows.next() {
             edges.push(GraphEdge {
                 source: row.get(0).unwrap_or_default(),
                 target: row.get(1).unwrap_or_default(),
@@ -815,6 +904,7 @@ pub fn run() {
             vault_get_metadata,
             vault_get_file,
             vault_reindex,
+            vault_rebuild_search_index,
             app_update_config,
             vault_rename_recent,
             vault_remove_recent,

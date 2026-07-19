@@ -14,3 +14,25 @@ body {
   width: 100%;
   height: 100vh;
 }
+
+/* Wikilink Monaco Decorations */
+.wikilink-resolved {
+  color: #60a5fa !important;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.wikilink-resolved:hover {
+  color: #93c5fd !important;
+}
+
+.wikilink-unresolved {
+  color: #fb923c !important;
+  text-decoration: underline dashed;
+  cursor: pointer;
+  opacity: 0.8;
+}
+
+.wikilink-unresolved:hover {
+  opacity: 1;
+}
