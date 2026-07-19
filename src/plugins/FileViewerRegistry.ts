@@ -1,16 +1,11 @@
 import React from 'react';
-import { FileMetadata } from '../core/store/appStore';
-
-export interface ViewerProps {
-    file: FileMetadata;
-    isActive: boolean;
-}
+import { ViewerContext } from '../viewers/ViewerContext';
 
 export interface ViewerRegistration {
     id: string;
     mimeTypes: string[];
     priority: number;
-    component: React.ComponentType<ViewerProps>;
+    component: React.ComponentType<ViewerContext>;
 }
 
 class FileViewerRegistry {
@@ -25,7 +20,7 @@ class FileViewerRegistry {
         this.viewers.delete(id);
     }
 
-    public getViewerForMimeType(mimeType: string | null): React.ComponentType<ViewerProps> | null {
+    public getViewerForMimeType(mimeType: string | null): React.ComponentType<ViewerContext> | null {
         if (!mimeType) return null;
 
         let bestMatch: ViewerRegistration | null = null;
@@ -54,7 +49,7 @@ class FileViewerRegistry {
     }
     
     // Fallback mapping for testing when mime_type might be null
-    public getViewerForExtension(extension: string | null): React.ComponentType<ViewerProps> | null {
+    public getViewerForExtension(extension: string | null): React.ComponentType<ViewerContext> | null {
         if (!extension) return null;
         
         let mimeType = 'application/octet-stream';

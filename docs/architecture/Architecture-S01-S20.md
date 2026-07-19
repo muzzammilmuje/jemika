@@ -1,193 +1,248 @@
-# ZeeVault Architecture (Sprints 1–20)
+# ZeeVault Architecture (Baseline S01–S20)
 
 ## 1. Vision
 
-ZeeVault is designed as a highly robust, extensible, and secure local application. Its architecture is driven by the following core tenets:
+ZeeVault is engineered as a robust, extensible, local-first application. The architectural vision rests on six core pillars:
 
-*   **Local-first:** Data lives on the user's device first. There is no hard dependency on external servers for core functionality, ensuring speed and data ownership.
-*   **Offline-first:** The application is fully functional without an internet connection, synchronizing only when explicitly configured or when network access is restored.
-*   **Plugin-first:** Almost all features beyond the absolute core kernel are designed to be, or act like, plugins. This encourages a modular ecosystem where the community can extend the platform natively.
-*   **Registry-driven:** Components do not have direct dependencies on one another. Instead, they register their capabilities (commands, UI elements, settings) with central registries, promoting loose coupling.
-*   **Strong typing:** The codebase leverages TypeScript to enforce strict API contracts across core systems and plugin boundaries, eliminating entire classes of runtime errors.
-*   **Separation of concerns:** UI, business logic, data access, and plugin isolation are strictly delineated to prevent "spaghetti code" and make the system easier to test and reason about.
+- **Local-first**: The user's device is the primary source of truth. The application requires no cloud dependency for its core feature set.
+- **Offline-first**: All capabilities are built to function seamlessly without network access.
+- **Plugin-first**: Extensibility is a first-class citizen. Most features are implemented as plugins to ensure a minimal, highly stable core.
+- **Registry-driven**: System components are highly decoupled. UI and logic are dynamically composed by registering capabilities into centralized registries rather than hardcoded dependencies.
+- **Strong typing**: TypeScript enforces strict API contracts across core layers and plugin boundaries, providing compile-time safety and self-documenting code.
+- **Separation of concerns**: Strict boundaries exist between the UI rendering layer, business logic (Services), and data access (Storage).
 
 ---
 
 ## 2. Core Architecture
 
-ZeeVault follows a strict layered architecture to ensure unidirectional data flow and clean dependency boundaries. 
+ZeeVault employs a strict layered architecture to maintain unidirectional data flow and prevent cyclical dependencies.
 
 ```mermaid
-flowchart TD
-    App[Application Shell]
-    Core[Core Kernel]
-    Reg[Registries]
-    Svc[Services]
-    Store[Storage / File System]
-    
-    App --> Core
-    Core --> Reg
-    Reg --> Svc
-    Svc --> Store
-```
+architecture-beta
+    group App(Application)
+    group Core(Core Domain)
+    group Inf(Infrastructure)
 
-1.  **Application Shell:** The outermost layer handling initialization, window management, and presenting the UI composed from registries.
-2.  **Core Kernel:** Bootstraps the application, loads built-in modules, and initializes the Plugin Manager.
-3.  **Registries:** The connective tissue of the application. They hold the state of available commands, views, and integrations.
-4.  **Services:** Heavy-lifting components for specific domains (Search, Indexing, Parsing).
-5.  **Storage:** The foundational layer interacting with the local file system and vault data structures.
+    service Shell(Application Shell) in App
+    service Boot(Core Kernel) in Core
+    service Reg(Registries) in Core
+    service Svc(Services) in Core
+    service Store(Storage Engine) in Inf
+    service FS(File System) in Inf
+
+    Shell:R --> L:Boot
+    Boot:R --> L:Reg
+    Reg:R --> L:Svc
+    Svc:R --> L:Store
+    Store:R --> L:FS
+```
+*(Diagram illustrating the strict top-down dependency flow)*
 
 ---
 
 ## 3. Registry System
 
-The registry system is the backbone of ZeeVault's extensibility. Instead of hardcoding UI or logic, modules contribute to these registries.
+The registry system replaces hardcoded logic with a composition model.
+
+```mermaid
+flowchart LR
+    subgraph Providers
+        CoreModules[Core Modules]
+        Plugins[Plugins]
+    end
+
+    subgraph Registries
+        Cmd[CommandRegistry]
+        SB[SidebarRegistry]
+        Set[SettingsRegistry]
+        Plug[PluginRegistry]
+        FV[FileViewerRegistry]
+        Bus[EventBus]
+    end
+
+    subgraph Consumers
+        UI[UI Shell]
+        Services[Core Services]
+    end
+
+    Providers -->|Registers Capability| Registries
+    Registries -->|Dynamically Renders/Executes| Consumers
+```
 
 ### CommandRegistry
-*   **Responsibility:** Maintains a list of executable actions (commands) provided by the core or plugins.
-*   **Lifecycle:** Commands are registered on plugin activation and automatically disposed of on deactivation.
-*   **Relationships:** Feeds the Command Palette and shortcut managers.
-*   **Extension Points:** Plugins can register new commands with custom identifiers and callback functions.
+- **Responsibility**: Maintains a dictionary of all executable actions.
+- **Lifecycle**: Commands are injected on plugin activation and purged on deactivation.
+- **Relationships**: Consumed by the Command Palette, keyboard shortcut manager, and contextual menus.
+- **Extension Points**: Plugins register commands with a unique ID, execution callback, and optional hotkey binding.
 
 ### SidebarRegistry
-*   **Responsibility:** Manages the icons, panels, and views available in the application's sidebar.
-*   **Lifecycle:** Items are registered dynamically and track the lifecycle of their providing plugin.
-*   **Relationships:** Directly read by the Application Shell to render the UI.
-*   **Extension Points:** Plugins can contribute custom React components to be rendered inside a sidebar panel.
+- **Responsibility**: Manages the available views and panels in the application sidebar.
+- **Lifecycle**: Follows the lifecycle of the providing module/plugin.
+- **Relationships**: The UI Shell iterates over this registry to render navigation tabs and their active content.
+- **Extension Points**: Plugins inject React components to be rendered within the sidebar context.
 
 ### SettingsRegistry
-*   **Responsibility:** Defines the schema and manages the state of user configurations.
-*   **Lifecycle:** Persists across sessions. Plugins define their required settings schemas upon load.
-*   **Relationships:** Interacts with the Storage layer to persist configurations.
-*   **Extension Points:** Plugins can define structured settings configurations that automatically render in the central settings UI.
+- **Responsibility**: Defines configuration schemas and manages user preferences.
+- **Lifecycle**: Persistent across sessions. Schemas are registered at runtime.
+- **Relationships**: Interfaces with the Storage layer to persist configurations.
+- **Extension Points**: Plugins define JSON schemas for their settings, which are dynamically rendered by the global Settings UI.
 
 ### PluginRegistry
-*   **Responsibility:** Tracks installed, active, and disabled plugins and their metadata.
-*   **Lifecycle:** Loads metadata from disk on startup and manages state transitions (activate/deactivate).
-*   **Relationships:** Integrates closely with the PluginManager and EventBus.
-*   **Extension Points:** N/A (Internal registry for managing extensibility).
+- **Responsibility**: Maintains the state (installed, active, disabled, error) and metadata of all plugins.
+- **Lifecycle**: Loaded from disk at startup; state transitions are managed by the PluginManager.
+- **Relationships**: The source of truth for the PluginManager.
+- **Extension Points**: None (Internal registry).
 
 ### FileViewerRegistry
-*   **Responsibility:** Maps file extensions and mime-types to specific viewer components.
-*   **Lifecycle:** Viewers are registered dynamically by plugins or core modules.
-*   **Relationships:** Called upon by the main workspace when a user opens a specific file type.
-*   **Extension Points:** Plugins can register custom React components to render specific proprietary or standard file formats (e.g., Markdown, PDFs, 3D models).
+- **Responsibility**: Maps file extensions and MIME types to specific rendering components.
+- **Lifecycle**: Viewers are registered dynamically at startup or plugin activation.
+- **Relationships**: Interrogated by the Workspace module whenever a user opens a file.
+- **Extension Points**: Plugins register custom React renderers for specific formats (e.g., Markdown, PDFs, Canvas).
 
 ### EventBus
-*   **Responsibility:** A central pub/sub mechanism for asynchronous communication between decoupled components.
-*   **Lifecycle:** Exists globally for the life of the application.
-*   **Relationships:** Used by all layers to emit lifecycle events, file changes, or UI updates without direct coupling.
-*   **Extension Points:** Plugins can listen to system events or emit custom events for other plugins to consume.
+- **Responsibility**: Centralized pub/sub mechanism for cross-module communication.
+- **Lifecycle**: Global singleton, active for the duration of the application.
+- **Relationships**: Connects decoupled components (e.g., File System changes alerting the UI).
+- **Extension Points**: Plugins can subscribe to system events or emit custom events.
 
 ---
 
 ## 4. Plugin SDK
 
-The Plugin SDK is the bridge between third-party logic and ZeeVault's core.
+The Plugin SDK enforces safe, memory-leak-free extensibility.
 
-*   **PluginContext:** An isolated sandbox provided to every active plugin. It contains scoped references to registries, services, and the file system.
-*   **PluginAPI:** The strictly typed interface exposed to plugin authors, defining exactly what plugins can read, write, and execute.
-*   **PluginManager:** The core service responsible for discovering, sandboxing, loading, and unloading plugins safely.
-*   **Lifecycle:** `onActivate()` and `onDeactivate()`. Plugins must gracefully handle startup and teardown.
-*   **Disposables:** The system forces plugins to register any event listeners, UI contributions, or timers as `Disposables`. When a plugin is deactivated, the manager automatically cleans up all associated disposables, preventing memory leaks.
-*   **Permissions:** A granular permission system (e.g., file system access, network access) that the user must grant before a plugin executes.
-*   **Storage:** Scoped key-value and file storage isolated to the specific plugin, preventing cross-plugin data contamination.
-*   **Logging:** A standardized logging interface that feeds into the central application logs with proper attribution to the emitting plugin.
+```mermaid
+classDiagram
+    class PluginContext {
+        +PluginAPI api
+        +string pluginId
+        +register(Disposable d)
+    }
+    class PluginAPI {
+        +CommandRegistry commands
+        +SidebarRegistry sidebar
+        +EventBus events
+        +StorageAPI storage
+    }
+    class Disposable {
+        <<interface>>
+        +dispose()
+    }
+    PluginContext --> PluginAPI
+    PluginContext "1" *-- "many" Disposable : manages
+```
+
+- **PluginContext**: The isolated sandbox provided to each plugin.
+- **PluginAPI**: The typed contract defining what a plugin can access.
+- **PluginManager**: Discovers, loads, sandboxes, and unloads plugins.
+- **Lifecycle**: Handled via `onActivate(context)` and `onDeactivate()`.
+- **Disposables**: All registered UI, commands, and listeners must be wrapped as Disposables. The PluginManager automatically calls `dispose()` on deactivation to prevent memory leaks.
+- **Permissions**: Granular capability requirements (e.g., network, filesystem) defined in the plugin manifest.
+- **Storage**: Scoped storage APIs isolating plugin data from the core vault.
+- **Logging**: Attributed logging interface feeding into the central diagnostic stream.
 
 ---
 
 ## 5. File System
 
-ZeeVault operates on standard local file systems with a deterministic layout.
+The local file system acts as the ultimate source of truth.
 
-### Vault Layout
-```text
-/MyVault/
-  ├── .zeevault/            # Core vault configuration and metadata
-  │   ├── settings.json     # Workspace-specific settings
-  │   └── index.db          # Local SQLite/IndexedDB search indexes
-  ├── Documents/            # User-managed files and folders
-  ├── Assets/               # Media and attachments
-  └── _Inbox/               # Default landing zone for new captures
+```mermaid
+graph TD
+    Root[/Vault Root/]
+    Conf[/.zeevault/]
+    Plug[/plugins/]
+    Doc[/Documents/]
+    In[/_Inbox/]
+    
+    Root --> Conf
+    Root --> Plug
+    Root --> Doc
+    Root --> In
+    
+    Conf --> DB[(index.db)]
+    Conf --> Set[settings.json]
+    
+    Plug --> P1[com.example.plugin/]
+    P1 --> Man[manifest.json]
+    P1 --> Main[main.js]
 ```
 
-### Plugin Layout
-```text
-/plugins/
-  ├── com.example.plugin/
-  │   ├── manifest.json     # Plugin metadata, permissions, and entry points
-  │   ├── main.js           # Compiled plugin logic
-  │   └── styles.css        # Plugin-specific stylesheets
-```
-
-### Storage Layout
-*   User files remain untouched in standard formats (Markdown, PDF, etc.).
-*   Application state and configurations are stored in human-readable JSON.
-*   High-performance indexes are stored in local databases (SQLite/IndexedDB).
+- **Vault layout**: Strict separation between user documents (`/Documents/`, `/_Inbox/`) and application state (`/.zeevault/`).
+- **Plugin layout**: Self-contained plugin directories containing metadata, bundled code, and assets.
+- **Storage layout**: Application state uses readable JSON. Search and metadata indexes utilize high-performance local SQLite/IndexedDB structures.
 
 ---
 
 ## 6. Services
 
-Services handle complex, asynchronous domain logic.
+Heavy, asynchronous logic is encapsulated in Services.
 
-*   **Search Service:** Provides full-text and metadata search capabilities across the vault. Includes fuzzy matching and weighted relevance.
-*   **Indexing Service:** A background worker that watches the file system for changes, parses content (Markdown, YAML frontmatter), and updates the Search Service databases.
-*   **PDFService:** Dedicated service for extracting text, rendering pages, and handling annotations within PDF documents.
-*   **PluginManager Service:** Handles the downloading, updating, signature verification, and lifecycle management of plugins.
-*   **Export Service:** Provides generic interfaces for transforming vault data (e.g., Markdown to HTML/PDF) and writing it out to the file system.
+- **Search**: Full-text search engine (FTS5) providing weighted relevance and fuzzy matching across the vault.
+- **Indexing**: Background worker that monitors the file system, parses Markdown/YAML, and updates the Search database.
+- **PDFService**: Manages PDF parsing, text extraction, and rendering for the viewer.
+- **PluginManager**: Handles signature verification, lifecycle orchestration, and dependency resolution for plugins.
+- **Export**: Interfaces for compiling vault data into static formats.
 
 ---
 
 ## 7. UI Composition
 
-ZeeVault eschews hardcoded application layouts in favor of **Registry-driven UI Composition**.
+The UI is composed at runtime, not hardcoded.
 
-Instead of a monolithic `Sidebar.tsx` component that imports every tool, the shell renders a `RegistryConsumer`. When the application boots:
-1. The Core registers basic elements (File Explorer, Settings).
-2. Plugins activate and push their components into the `SidebarRegistry`.
-3. The React application iterates over the registry and dynamically renders the contributed UI components in the designated slots.
+```mermaid
+sequenceDiagram
+    participant App as Application Shell
+    participant Reg as SidebarRegistry
+    participant Plug as Plugin A
+    
+    Plug->>Reg: Register <MyPanel />
+    App->>Reg: getSidebarItems()
+    Reg-->>App: [<MyPanel />, ...]
+    App->>App: Render dynamic UI
+```
 
-This means the core application does not know what is in the sidebar; it only knows how to render items provided by the registry.
+The application shell does not import UI components directly from feature modules. It asks the Registries for available components and renders them in designated slots.
 
 ---
 
 ## 8. Design Principles
 
-*   **Single Source of Truth:** Data is never duplicated in memory unnecessarily. The file system is the ultimate source of truth; indexes are merely projections of that data.
-*   **Registry-driven Architecture:** Decoupling producers of capabilities from the consumers of those capabilities.
-*   **Composition over hardcoding:** Building complex UI and behavior by composing smaller, registered fragments.
-*   **Automatic cleanup (Disposables):** Using the disposable pattern to guarantee that deactivated plugins leave no trace in memory or the UI.
-*   **Extensibility:** Designing the application as if the core team is building third-party plugins. "Eat your own dogfood."
-*   **Dependency boundaries:** Strict ESLint and TypeScript boundary rules preventing the UI layer from importing the Storage layer directly, forcing routing through Services.
+- **Single Source of Truth**: The file system dictates state. Indexes can be destroyed and rebuilt entirely from the file system.
+- **Registry-driven Architecture**: Dependency injection via registries replaces static imports.
+- **Composition over hardcoding**: Complex views are built by assembling smaller, registered UI fragments.
+- **Automatic cleanup**: The Disposable pattern guarantees safe memory management during plugin unloading.
+- **Extensibility**: "Eat your own dogfood." Core features are built using the exact same Plugin SDK provided to third parties.
+- **Dependency boundaries**: Enforced boundaries (via linters) prevent the UI layer from directly interacting with the File System layer.
 
 ---
 
 ## 9. Completed Milestones (Sprints 1–20)
 
-*   **S01-S05 (Foundation):** Established the local-first storage engine, basic file system watching, and the initial React/Electron (or Tauri) application shell.
-*   **S06-S10 (Architecture & UI):** Implemented the Registry-driven architecture (Command, Sidebar). Transitioned from hardcoded layouts to dynamic UI composition.
-*   **S11-S15 (Extensibility):** Designed and delivered the Plugin SDK, PluginContext, and the Disposables system. Introduced the first internal plugins (Search, File Explorer).
-*   **S16-S20 (Robustness & Services):** Finalized the EventBus, added the FileViewerRegistry, and built out heavy services like the Indexing Service and PDF parsing capabilities. Stabilized the public API for the upcoming beta release.
+| Sprint Range | Focus Area | Key Architectural Deliverables |
+| :--- | :--- | :--- |
+| **S01–S05** | **Foundation** | Established the local-first storage engine, file system watcher, and the initial React application shell. |
+| **S06–S10** | **Decoupling** | Introduced the Registry System (Command, Sidebar). Transitioned from hardcoded layouts to dynamic UI composition. FTS5 Search implemented. |
+| **S11–S15** | **Extensibility** | Delivered the Plugin SDK, PluginContext, and the Disposables pattern. Re-architected core features into internal plugins. |
+| **S16–S20** | **Services & Stability** | Finalized the EventBus and FileViewerRegistry. Introduced background Indexing and PDF services. Stabilized the API contracts. |
 
 ---
 
 ## 10. Future Extension Points
 
-The architecture explicitly anticipates the following extensions in future sprints:
+Designed integration vectors for post-S20 development:
 
-*   **AI Integration:** Services for local LLM inference, embedding generation, and semantic search plugins.
-*   **Plugin Marketplace:** A decentralized or centralized registry to browse, install, and update plugins securely.
-*   **Advanced File Viewers:** Hooking in complex renderers for CAD, specialized data formats, or rich media.
-*   **BIM (Building Information Modeling):** Specific architectural capabilities leveraging the FileViewerRegistry for 3D model parsing and metadata extraction.
-*   **Export Engine:** A robust pipeline for compiling vault nodes into static websites, ePubs, or advanced PDF formats.
+- **AI**: Integration endpoints for local LLMs, embeddings, and semantic search.
+- **Marketplace**: Infrastructure for a decentralized plugin distribution network.
+- **File Viewers**: Deep integration slots for BIM (Building Information Modeling), CAD, and complex canvas renderers.
+- **Export Engine**: Pipeline extensions for ePub, advanced PDF, and static site generation.
 
 ---
 
 ## 11. Known Limitations
 
-The following items were intentionally deferred beyond Sprint 20 to maintain focus on the core architecture:
+Features intentionally deferred to maintain architectural focus:
 
-*   **Real-time Collaboration:** The current architecture is strictly local-first. Conflict resolution (CRDTs) and network synchronization layers are not yet implemented.
-*   **Mobile Clients:** The current architectural focus has been on the desktop environment; mobile-specific UI abstractions and native filesystem bridging are deferred.
-*   **End-to-End Encryption (E2EE) Sync:** While local files can be encrypted by the OS, application-layer E2EE for cross-device syncing is pending the implementation of the sync engine.
+- **Real-time Collaboration**: CRDTs and network sync layers are omitted.
+- **Mobile Clients**: Architecture is currently optimized for desktop environments (Electron/Tauri).
+- **E2EE Sync**: Application-layer end-to-end encryption for syncing is pending a dedicated sync engine.

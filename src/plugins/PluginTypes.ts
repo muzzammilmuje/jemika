@@ -86,3 +86,13 @@ export interface AIPluginAPI {
     countTokens(text: string): Promise<number>;
     estimateCost(request: AIPromptRequest): Promise<number>;
 }
+
+export interface ResearchPluginAPI {
+    parse(file: any): Promise<any>;
+    getDocument(id: string): Promise<any | null>;
+    getChunks(id: string): Promise<any[]>;
+    invalidateCache(id: string): Promise<void>;
+    getStatistics(id: string): Promise<any | null>;
+    getParserVersion(): string;
+}
+

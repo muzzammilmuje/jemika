@@ -117,6 +117,23 @@ export class PDFService {
         return pagesText.join('\n\n');
     }
 
+    // --- Core Research API ---
+    public async open(file: FileMetadata): Promise<pdfjsLib.PDFDocumentProxy> {
+        return this.openDocument(file);
+    }
+    
+    public async extractMetadata(fileId: string): Promise<PDFMetadata> {
+        return this.getMetadata(fileId);
+    }
+
+    public async extractOutline(fileId: string): Promise<any[]> {
+        return this.getOutline(fileId);
+    }
+    
+    public async extractText(fileId: string): Promise<string> {
+        return this.getDocumentText(fileId);
+    }
+
     public async renderPage(fileId: string, pageNumber: number, canvas: HTMLCanvasElement, scale: number = 1.0): Promise<void> {
         const doc = this.documentCache.get(fileId);
         if (!doc) throw new Error("Document not opened");

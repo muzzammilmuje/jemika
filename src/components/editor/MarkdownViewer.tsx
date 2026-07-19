@@ -13,11 +13,11 @@ import { useAppStore } from '../../core/store/appStore';
 import { WikiLinkService } from '../../services/WikiLinkService';
 import { wikiLinkExtensions } from '../../editor/WikiLinkExtensions';
 import { markdownShortcuts } from '../../editor/MarkdownShortcuts';
-import { ViewerProps } from '../../plugins/FileViewerRegistry';
+import { ViewerContext } from '../../viewers/ViewerContext';
 
 const wikiLinkService = new WikiLinkService();
 
-export const MarkdownViewer: React.FC<ViewerProps> = ({ file, isActive }) => {
+export const MarkdownViewer: React.FC<ViewerContext> = ({ file, isActive }) => {
     const { dirtyFiles, updateFileContent, saveFile, globalConfig, cursorCache, scrollCache, updateCursorState, updateScrollState, saveWorkspaceState } = useAppStore();
     
     const [content, setContent] = useState<string>("");

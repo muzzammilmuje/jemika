@@ -1,9 +1,9 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { ViewerProps } from '../plugins/FileViewerRegistry';
+import { ViewerContext } from '../viewers/ViewerContext';
 import { pdfService } from './PDFService';
 import { AlertCircle, ZoomIn, ZoomOut, Maximize, RotateCcw } from 'lucide-react';
 
-export const PDFViewer: React.FC<ViewerProps> = ({ file }) => {
+export const PDFViewer: React.FC<ViewerContext> = ({ file }) => {
     const [numPages, setNumPages] = useState<number>(0);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);

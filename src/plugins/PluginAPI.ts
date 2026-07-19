@@ -8,7 +8,8 @@ import { Disposable } from "./PluginTypes";
 import { invoke } from "@tauri-apps/api/core";
 import { pdfService } from "../pdf/PDFService";
 import { aiManager } from "../ai/AIManager";
-import { AIPluginAPI, AIPromptRequest } from "./PluginTypes";
+import { AIPluginAPI, AIPromptRequest, ResearchPluginAPI } from "./PluginTypes";
+import { documentParser, documentCache } from "../research/ResearchService";
 
 export type CommandCallback = () => void | Promise<void>;
 
@@ -142,4 +143,32 @@ export class PluginAPI {
             return await aiManager.estimateCost(request);
         }
     };
+
+    public research: ResearchPluginAPI = {
+        parse: async (file: any) => {
+            this.checkPerm("research.read" as any);
+            return await documentParser.parse(file);
+        },
+        getDocument: async (id: string) => {
+            this.checkPerm("research.read" as any);
+            return await documentCache.getDocument(id);
+        },
+        getChunks: async (id: string) => {
+            this.checkPerm("research.read" as any);
+            return await documentCache.getChunks(id);
+        },
+        invalidateCache: async (id: string) => {
+            this.checkPerm("research.write" as any);
+            return await documentCache.invalidateDocument(id);
+        },
+        getStatistics: async (id: string) => {
+            this.checkPerm("research.read" as any);
+            const doc = await documentCache.getDocument(id);
+            return doc ? doc.statistics : null;
+        },
+        getParserVersion: () => {
+            return documentParser.parserVersion;
+        }
+    };
 }
+
