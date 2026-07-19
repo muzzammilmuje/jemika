@@ -7,7 +7,7 @@ import { ExplorerPanel } from '../components/layout/ExplorerPanel';
 import { SearchPanel } from '../components/layout/SearchPanel';
 import { GeneralSettings } from '../components/layout/GeneralSettings';
 import { VaultSettings } from '../components/layout/VaultSettings';
-import { PluginsSettings } from '../components/PluginsSettings';
+import { PluginManagerUI } from '../components/settings/PluginManager';
 import { Home, Settings as SettingsIcon, Share2, FolderOpen, Search, Plug } from 'lucide-react';
 import { useAppStore } from './store/appStore';
 
@@ -104,7 +104,7 @@ export class CoreModuleRegistry {
             id: 'plugins',
             title: 'Plugins',
             icon: React.createElement(Plug, { size: 16 }),
-            component: React.createElement(PluginsSettings)
+            component: React.createElement(PluginManagerUI)
         });
     }
 }

@@ -34,6 +34,7 @@ crossbeam-channel = "0.5.16"
 walkdir = "2.5.0"
 mime_guess = "2.0.4"
 regex = "1.13.1"
+zip = "8.6.0"
 
 
 [[bin]]

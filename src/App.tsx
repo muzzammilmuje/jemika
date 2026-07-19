@@ -10,7 +10,6 @@ import { VaultSelector } from "./components/VaultSelector";
 import { useAppStore } from "./core/store/appStore";
 import { useSearchStore } from "./core/store/searchStore";
 import { CoreModuleRegistry } from "./core/CoreModuleRegistry";
-import { bootstrapExamplePlugin } from "./plugins/PluginBootstrapper";
 
 import { pluginManager } from "./plugins/PluginManager";
 
@@ -22,9 +21,7 @@ function App() {
 
   useEffect(() => {
     if (activeVault) {
-      bootstrapExamplePlugin().then(() => {
-        pluginManager.loadPlugins();
-      });
+      pluginManager.loadPlugins();
     }
   }, [activeVault]);
 

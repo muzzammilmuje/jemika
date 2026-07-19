@@ -1,38 +1,38 @@
 import { invoke } from "@tauri-apps/api/core";
 
-// Use Vite's glob import to get raw text of all files in the example plugin directory
-const rawModules = import.meta.glob('./examples/example-plugin/*.*', { query: '?raw', import: 'default' });
+// Dynamically load all example plugins' files as raw text
+const rawModules = import.meta.glob('./examples/**/*.*', { query: '?raw', import: 'default' });
 
-export async function bootstrapExamplePlugin() {
-    try {
-        // Check if plugins are already initialized (e.g. if the directory exists AND has manifest)
-        const manifestExists = await invoke("plugin_read_manifest", { pluginId: "example.plugin" }).catch(() => null);
-        if (manifestExists) {
-            return; // Already installed
+export async function getAvailableExamples(): Promise<string[]> {
+    const pluginIds = new Set<string>();
+    for (const path in rawModules) {
+        // path looks like './examples/hello-world/plugin.json'
+        const parts = path.split('/');
+        if (parts.length >= 3) {
+            pluginIds.add(parts[2]); // The folder name is the ID
         }
-
-        const files: Record<string, string> = {};
-        
-        console.log(`Found ${Object.keys(rawModules).length} files to bootstrap`);
-        for (const path in rawModules) {
-            const content = (await rawModules[path]()) as string;
-            // extract filename from path like './examples/example-plugin/manifest.json'
-            const filename = path.split('/').pop();
-            if (filename) {
-                files[filename] = content;
-                console.log(`Prepared file: ${filename}`);
-            }
-        }
-        
-        console.log("Sending files to Rust:", Object.keys(files));
-        // Push raw files to the rust backend
-        await invoke("plugin_install_raw", { 
-            pluginId: "example.plugin", 
-            files 
-        });
-        
-        console.log("Example plugin bootstrapped successfully");
-    } catch (e) {
-        console.error("Failed to bootstrap example plugin", e);
     }
+    return Array.from(pluginIds);
+}
+
+export async function installExamplePlugin(exampleId: string): Promise<void> {
+    const prefix = `./examples/${exampleId}/`;
+    const files: Record<string, string> = {};
+    
+    for (const path in rawModules) {
+        if (path.startsWith(prefix)) {
+            const content = (await rawModules[path]()) as string;
+            const filename = path.substring(prefix.length);
+            files[filename] = content;
+        }
+    }
+    
+    if (Object.keys(files).length === 0) {
+        throw new Error(`Example plugin ${exampleId} not found`);
+    }
+    
+    await invoke("plugin_install_raw", { 
+        pluginId: exampleId, 
+        files 
+    });
 }

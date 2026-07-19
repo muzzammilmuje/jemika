@@ -1121,6 +1121,8 @@ pub fn run() {
                 plugin::plugin_write_storage,
                 plugin::plugin_remove,
                 plugin::plugin_install_raw,
+                plugin::plugin_install_from_folder,
+                plugin::plugin_install_from_zip,
             vault_read,
             vault_write,
             vault_create_dir,
