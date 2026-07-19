@@ -1,6 +1,8 @@
 pub mod db;
 pub mod global_state;
 pub mod indexer;
+pub mod parser;
+pub mod resolver;
 pub mod vault;
 pub mod watcher;
 
@@ -116,37 +118,16 @@ fn vault_rename_path(state: tauri::State<AppState>, old_path: String, new_path: 
     let db_arc = state.db.lock().unwrap().clone();
     if let Some(db) = db_arc {
         let mut db_lock = db.lock().unwrap();
-        let fts_enabled = db_lock.fts_enabled;
         let vault_root = db_lock.vault_path.clone();
         
         if let Ok(tx) = db_lock.conn.transaction() {
-            let filename = std::path::Path::new(&new_path)
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-
-            // Update file records
-            let _ = tx.execute("UPDATE files SET path = ?1, filename = ?2 WHERE path = ?3", rusqlite::params![new_path, filename, old_path]);
-            
-            if fts_enabled {
-                let _ = tx.execute("UPDATE file_search SET path = ?1, filename = ?2 WHERE path = ?3", rusqlite::params![new_path, filename, old_path]);
-            }
-
-            // Update file_links
             let old_no_ext = std::path::Path::new(&old_path).file_stem().unwrap_or_default().to_string_lossy().to_string();
             let new_no_ext = std::path::Path::new(&new_path).file_stem().unwrap_or_default().to_string_lossy().to_string();
-
-            let _ = tx.execute("UPDATE file_links SET source_path = ?1 WHERE source_path = ?2", rusqlite::params![new_path, old_path]);
-            let _ = tx.execute("UPDATE file_links SET target_path = ?1 WHERE target_path = ?2", rusqlite::params![new_path, old_path]);
-            
-            // Update links that didn't include extension (like [[Note]])
-            let _ = tx.execute("UPDATE file_links SET target_path = ?1 WHERE target_path = ?2", rusqlite::params![new_no_ext, old_no_ext]);
 
             // Find files that link to the old path and update their markdown content
             let mut linking_files = Vec::new();
             {
-                let mut stmt_links = tx.prepare("SELECT source_path FROM file_links WHERE target_path = ?1 OR target_path = ?2").unwrap();
+                let mut stmt_links = tx.prepare("SELECT source_path FROM file_links WHERE target_path = ?1 OR target_title = ?2").unwrap();
                 let mut rows = stmt_links.query(rusqlite::params![old_path, old_no_ext]).unwrap();
                 while let Ok(Some(row)) = rows.next() {
                     let source: String = row.get(0).unwrap();
@@ -169,7 +150,7 @@ fn vault_rename_path(state: tauri::State<AppState>, old_path: String, new_path: 
             }
 
             let _ = tx.commit();
-        }; // Semicolon here drops tx before db_lock is dropped
+        };
     }
 
     Ok(())
@@ -754,6 +735,7 @@ pub struct FileLinkInfo {
     pub path: String,
     pub filename: String,
     pub link_type: Option<String>,
+    pub is_broken: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -774,27 +756,21 @@ fn vault_get_file_links(state: tauri::State<AppState>, path: String) -> Result<F
             SELECT fl.source_path, f.filename, fl.link_type
             FROM file_links fl
             LEFT JOIN files f ON f.path = fl.source_path
-            WHERE fl.target_path = ?1 OR fl.target_path = ?2
+            WHERE fl.target_path = ?1
         ").unwrap();
 
-        // Target path might be 'BIM.md' or 'BIM'
-        let path_no_ext = std::path::Path::new(&path)
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
-
-        let mut rows = stmt_in.query(rusqlite::params![path, format!("{}.md", path_no_ext)]).unwrap();
+        let mut rows = stmt_in.query(rusqlite::params![path]).unwrap();
         while let Ok(Some(row)) = rows.next() {
             incoming.push(FileLinkInfo {
                 path: row.get(0).unwrap_or_default(),
                 filename: row.get(1).unwrap_or_else(|_| "Unknown".to_string()),
                 link_type: row.get(2).unwrap_or(None),
+                is_broken: false,
             });
         }
 
         let mut stmt_out = db_lock.conn.prepare("
-            SELECT fl.target_path, f.filename, fl.link_type
+            SELECT fl.target_path, fl.target_title, f.filename, fl.link_type
             FROM file_links fl
             LEFT JOIN files f ON f.path = fl.target_path
             WHERE fl.source_path = ?1
@@ -802,19 +778,19 @@ fn vault_get_file_links(state: tauri::State<AppState>, path: String) -> Result<F
 
         let mut rows = stmt_out.query(rusqlite::params![path]).unwrap();
         while let Ok(Some(row)) = rows.next() {
-            let target_path: String = row.get(0).unwrap_or_default();
-            let filename = row.get(1).unwrap_or_else(|_| {
-                std::path::Path::new(&target_path)
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string()
-            });
+            let target_path: Option<String> = row.get(0).unwrap_or(None);
+            let target_title: String = row.get(1).unwrap_or_default();
+            
+            let is_broken = target_path.is_none();
+            let path_val = target_path.unwrap_or_else(|| target_title.clone());
+            
+            let filename = row.get(2).unwrap_or_else(|_| target_title.clone());
 
             outgoing.push(FileLinkInfo {
-                path: target_path,
+                path: path_val,
                 filename,
-                link_type: row.get(2).unwrap_or(None),
+                link_type: row.get(3).unwrap_or(None),
+                is_broken,
             });
         }
 
@@ -863,7 +839,7 @@ fn vault_get_graph_data(state: tauri::State<AppState>) -> Result<GraphDataRespon
             });
         }
 
-        let mut stmt_edges = db_lock.conn.prepare("SELECT source_path, target_path, link_type FROM file_links").unwrap();
+        let mut stmt_edges = db_lock.conn.prepare("SELECT source_path, target_path, link_type FROM file_links WHERE target_path IS NOT NULL").unwrap();
         let mut rows = stmt_edges.query([]).unwrap();
         while let Ok(Some(row)) = rows.next() {
             edges.push(GraphEdge {

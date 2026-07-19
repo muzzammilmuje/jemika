@@ -57,6 +57,7 @@ export interface FileLinkInfo {
     path: string;
     filename: string;
     link_type: string | null;
+    is_broken: boolean;
 }
 
 export interface FileLinksResponse {

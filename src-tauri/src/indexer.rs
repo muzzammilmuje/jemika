@@ -1,13 +1,15 @@
 use crate::db::Database;
+use crate::parser::wikilink::{parse_links, ParsedLink};
+use crate::resolver::link_resolver::resolve_link;
 use chrono::{DateTime, Utc};
 use mime_guess::from_path;
 use rusqlite::params;
 use serde::Serialize;
+use std::fs;
 use std::path::Path;
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 use walkdir::WalkDir;
-use std::fs;
 
 pub fn serialize_metadata(json_str: &str) -> String {
     if json_str.is_empty() {
@@ -102,6 +104,7 @@ pub fn perform_initial_index(
     vault_path: &Path,
     db: &mut Database,
 ) -> rusqlite::Result<()> {
+    // Pass 1: Insert files
     let tx = db.conn.transaction()?;
 
     let mut stmt = tx.prepare(
@@ -129,16 +132,12 @@ pub fn perform_initial_index(
             custom_metadata = COALESCE(excluded.custom_metadata, files.custom_metadata)",
     )?;
 
-    // We will initialize regexes outside the loop for performance
-    // Use strict regex to avoid conflicts with markdown syntax or false invalid brackets
-    let wiki_regex = regex::Regex::new(r"\[\[([^\[\]]+)\]\]").unwrap();
-    let md_regex = regex::Regex::new(r"\[([^\[\]]+)\]\((.*?)\)").unwrap();
-
     let mut count = 0;
+    let mut markdown_files = Vec::new();
+
     for entry in WalkDir::new(vault_path).into_iter().filter_map(|e| e.ok()) {
         let path = entry.path();
 
-        // Skip .mujeos and .git folders
         if path
             .components()
             .any(|c| c.as_os_str() == ".mujeos" || c.as_os_str() == ".git")
@@ -154,7 +153,7 @@ pub fn perform_initial_index(
         };
 
         if relative_path.is_empty() {
-            continue; // Skip the root vault directory itself
+            continue;
         }
 
         let filename = path
@@ -193,14 +192,13 @@ pub fn perform_initial_index(
             })
         });
 
-        let modified_at = last_modified.clone(); // Alias
+        let modified_at = last_modified.clone();
 
         let id = Uuid::new_v4().to_string();
 
         let mut word_count = 0;
         let mut reading_time = 0;
-        let mut link_count = 0;
-        let mut extracted_links = Vec::new();
+        let link_count = 0;
 
         let mut fm_tags = None;
         let mut fm_meta = None;
@@ -215,27 +213,7 @@ pub fn perform_initial_index(
                 word_count = body.split_whitespace().count() as i32;
                 reading_time = (word_count as f32 / 200.0).ceil() as i32;
                 
-                for cap in wiki_regex.captures_iter(&body) {
-                    if let Some(m) = cap.get(1) {
-                        let link = m.as_str().to_string();
-                        let normalized_link = if link.ends_with(".md") { link } else { format!("{}.md", link) };
-                        extracted_links.push((normalized_link, "wiki".to_string()));
-                    }
-                }
-                for cap in md_regex.captures_iter(&body) {
-                    if let Some(m) = cap.get(1) {
-                        let link = m.as_str().to_string();
-                        // Ignore external HTTP links for vault relationships
-                        if !link.starts_with("http") && !link.starts_with("https") {
-                            extracted_links.push((link, "markdown".to_string()));
-                        }
-                    }
-                }
-                
-                // Deduplicate links
-                extracted_links.sort();
-                extracted_links.dedup();
-                link_count = extracted_links.len() as i32;
+                markdown_files.push((relative_path.clone(), body.clone()));
                 body
             } else {
                 text
@@ -264,28 +242,12 @@ pub fn perform_initial_index(
             fm_meta
         ])?;
 
-        // Process extracted links
-        if !extracted_links.is_empty() || extension.as_deref() == Some("md") {
-            let mut stmt_del_links = tx.prepare_cached("DELETE FROM file_links WHERE source_path = ?1")?;
-            stmt_del_links.execute(params![relative_path])?;
-            
-            let mut stmt_ins_link = tx.prepare_cached(
-                "INSERT INTO file_links (source_path, target_path, link_type, created_at, updated_at) 
-                 VALUES (?1, ?2, ?3, strftime('%s','now'), strftime('%s','now'))"
-            )?;
-            for (target, link_type) in extracted_links {
-                let _ = stmt_ins_link.execute(params![relative_path, target, link_type]);
-            }
-        }
-
         if db.fts_enabled {
-            // Get the actual assigned ID and existing tags/metadata for the file
             let mut stmt_get = tx.prepare_cached("SELECT id, tags, custom_metadata FROM files WHERE path = ?1")?;
             let (actual_id, existing_tags, existing_metadata): (String, Option<String>, Option<String>) = stmt_get
                 .query_row(params![relative_path], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
                 .unwrap_or((id, None, None));
 
-            // Clear old index
             let mut stmt_del_fts = tx.prepare_cached("DELETE FROM file_search WHERE path = ?1")?;
             stmt_del_fts.execute(params![relative_path])?;
 
@@ -293,7 +255,6 @@ pub fn perform_initial_index(
             let final_metadata = existing_metadata.or(fm_meta);
             let serialized_metadata = final_metadata.as_deref().map(serialize_metadata).unwrap_or_default();
 
-            // Insert new FTS entry
             let mut stmt_fts = tx.prepare_cached(
                 "INSERT INTO file_search (id, path, filename, content, tags, custom_metadata)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
@@ -314,10 +275,100 @@ pub fn perform_initial_index(
         }
     }
 
-    let _ = app.emit("vault:index-progress", IndexProgressPayload { count });
-
     drop(stmt);
     tx.commit()?;
 
+    // Pass 2: Index links
+    let tx2 = db.conn.transaction()?;
+    for (source_path, content) in markdown_files {
+        index_file_links_tx(&tx2, &source_path, &content)?;
+    }
+    tx2.commit()?;
+
+    let _ = app.emit("vault:index-progress", IndexProgressPayload { count });
+
+    Ok(())
+}
+
+pub fn index_file_links(db: &mut Database, source_path: &str, content: &str) -> rusqlite::Result<()> {
+    let tx = db.conn.transaction()?;
+    index_file_links_tx(&tx, source_path, content)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn index_file_links_tx(tx: &rusqlite::Transaction, source_path: &str, content: &str) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM file_links WHERE source_path = ?1", params![source_path])?;
+
+    let parsed_links = parse_links(content);
+    let mut link_count = 0;
+
+    let mut stmt_ins = tx.prepare_cached(
+        "INSERT OR IGNORE INTO file_links (source_path, raw_target, target_title, target_path, alias, link_type, created_at, updated_at) 
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, strftime('%s','now'), strftime('%s','now'))"
+    )?;
+
+    for parsed in parsed_links {
+        let resolved = resolve_link(tx, source_path, parsed.clone());
+        let _ = stmt_ins.execute(params![
+            source_path,
+            parsed.raw_target,
+            parsed.target_title,
+            resolved.resolved_path,
+            parsed.alias,
+            parsed.link_type.to_string()
+        ]);
+        link_count += 1;
+    }
+    
+    tx.execute("UPDATE files SET link_count = ?1 WHERE path = ?2", params![link_count, source_path])?;
+
+    Ok(())
+}
+
+pub fn resolve_broken_links_pointing_to(db: &mut Database, target_path: &str) -> rusqlite::Result<()> {
+    let tx = db.conn.transaction()?;
+    let target_title = Path::new(target_path).file_stem().unwrap_or_default().to_string_lossy().to_string();
+
+    let mut to_update = Vec::new();
+    {
+        let mut stmt = tx.prepare("SELECT id, source_path, raw_target, target_title, alias, link_type FROM file_links WHERE target_path IS NULL AND target_title = ?1")?;
+        let mut rows = stmt.query(params![target_title])?;
+        
+        while let Ok(Some(row)) = rows.next() {
+            let id: i32 = row.get(0)?;
+            let source_path: String = row.get(1)?;
+            let parsed = ParsedLink {
+                raw_target: row.get(2)?,
+                target_title: row.get(3)?,
+                alias: row.get(4)?,
+                link_type: match row.get::<_, String>(5)?.as_str() {
+                    "Embed" => crate::parser::wikilink::LinkType::Embed,
+                    "Markdown" => crate::parser::wikilink::LinkType::Markdown,
+                    _ => crate::parser::wikilink::LinkType::Wiki,
+                },
+            };
+            to_update.push((id, source_path, parsed));
+        }
+    }
+
+    let mut stmt_upd = tx.prepare("UPDATE file_links SET target_path = ?1, updated_at = strftime('%s','now') WHERE id = ?2")?;
+    for (id, source_path, parsed) in to_update {
+        let resolved = resolve_link(&tx, &source_path, parsed);
+        if let Some(path) = resolved.resolved_path {
+            stmt_upd.execute(params![path, id])?;
+        }
+    }
+    drop(stmt_upd);
+    
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn handle_file_deletion(db: &mut Database, deleted_path: &str) -> rusqlite::Result<()> {
+    let tx = db.conn.transaction()?;
+    tx.execute("DELETE FROM file_links WHERE source_path = ?1", params![deleted_path])?;
+    tx.execute("UPDATE file_links SET target_path = NULL, updated_at = strftime('%s','now') WHERE target_path = ?1", params![deleted_path])?;
+    tx.commit()?;
     Ok(())
 }

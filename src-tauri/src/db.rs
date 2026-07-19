@@ -145,6 +145,30 @@ impl Database {
             )?;
         }
 
+        let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version == 5 {
+            // Version 5 -> 6: Recreate file_links for Sprint 10 Architecture
+            conn.execute_batch(
+                "DROP TABLE IF EXISTS file_links;
+                 CREATE TABLE file_links (
+                    id INTEGER PRIMARY KEY,
+                    source_path TEXT NOT NULL,
+                    raw_target TEXT NOT NULL,
+                    target_title TEXT NOT NULL,
+                    target_path TEXT,
+                    alias TEXT,
+                    link_type TEXT NOT NULL,
+                    created_at INTEGER,
+                    updated_at INTEGER,
+                    UNIQUE(source_path, raw_target, link_type)
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_file_links_source ON file_links(source_path);
+                 CREATE INDEX IF NOT EXISTS idx_file_links_target_path ON file_links(target_path);
+                 CREATE INDEX IF NOT EXISTS idx_file_links_target_title ON file_links(target_title);
+                 PRAGMA user_version = 6;",
+            )?;
+        }
+
         // Just in case we upgraded to 4 previously on a machine with FTS5, but now we don't have it
         if version >= 4 && !fts_enabled {
             println!("Warning: Database expects FTS5 but it is not available.");

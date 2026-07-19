@@ -15,10 +15,20 @@ export const RelationsPanel = () => {
 
     const hasLinks = fileLinks && (fileLinks.incoming.length > 0 || fileLinks.outgoing.length > 0);
 
-    const handleFileClick = (path: string) => {
-        // We need to find the file metadata to set it as active
-        // Simplest way is to find it in the vault. If we don't have it loaded, we might need a command to fetch it.
-        // For now, let's use a Tauri command since we have vault.get_metadata
+    const handleFileClick = (path: string, is_broken: boolean) => {
+        if (is_broken) {
+            const targetWithExt = path.endsWith('.md') ? path : `${path}.md`;
+            let parent = "";
+            let name = targetWithExt;
+            if (targetWithExt.includes('/')) {
+                const parts = targetWithExt.split('/');
+                name = parts.pop()!;
+                parent = parts.join('/');
+            }
+            useAppStore.getState().createNode(parent, name, false);
+            return;
+        }
+
         import('@tauri-apps/api/core').then(({ invoke }) => {
             invoke('vault.get_metadata', { path }).then((metadata: any) => {
                 setActiveFile(metadata);
@@ -56,12 +66,20 @@ export const RelationsPanel = () => {
                                     {fileLinks.outgoing.map((link, i) => (
                                         <div 
                                             key={`out-${i}`}
-                                            onClick={() => handleFileClick(link.path)}
-                                            className="flex items-center bg-neutral-950 border border-neutral-800 hover:border-blue-500/50 p-2 rounded cursor-pointer group transition-colors"
+                                            onClick={() => handleFileClick(link.path, link.is_broken)}
+                                            className={`flex items-center bg-neutral-950 border p-2 rounded cursor-pointer group transition-colors ${
+                                                link.is_broken 
+                                                ? 'border-red-900/30 hover:border-red-500/50' 
+                                                : 'border-neutral-800 hover:border-blue-500/50'
+                                            }`}
                                         >
-                                            <FileText size={14} className="text-neutral-500 mr-2 flex-shrink-0 group-hover:text-blue-400 transition-colors" />
+                                            <FileText size={14} className={`mr-2 flex-shrink-0 transition-colors ${
+                                                link.is_broken ? 'text-red-500/50 group-hover:text-red-400' : 'text-neutral-500 group-hover:text-blue-400'
+                                            }`} />
                                             <div className="flex flex-col overflow-hidden">
-                                                <span className="text-sm truncate">{link.filename}</span>
+                                                <span className={`text-sm truncate ${link.is_broken ? 'text-neutral-400 italic' : ''}`}>
+                                                    {link.filename} {link.is_broken ? '(Missing)' : ''}
+                                                </span>
                                             </div>
                                         </div>
                                     ))}
@@ -80,7 +98,7 @@ export const RelationsPanel = () => {
                                     {fileLinks.incoming.map((link, i) => (
                                         <div 
                                             key={`in-${i}`}
-                                            onClick={() => handleFileClick(link.path)}
+                                            onClick={() => handleFileClick(link.path, link.is_broken)}
                                             className="flex items-center bg-neutral-950 border border-neutral-800 hover:border-purple-500/50 p-2 rounded cursor-pointer group transition-colors"
                                         >
                                             <FileText size={14} className="text-neutral-500 mr-2 flex-shrink-0 group-hover:text-purple-400 transition-colors" />

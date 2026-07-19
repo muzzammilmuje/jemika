@@ -50,7 +50,8 @@ export const FilePreview = () => {
         };
 
         while ((match = regex.exec(text)) !== null) {
-            const linkTarget = match[1];
+            const rawContent = match[1];
+            const linkTarget = rawContent.split('|')[0];
             const targetWithExt = linkTarget.endsWith('.md') ? linkTarget : `${linkTarget}.md`;
             
             // Check if file exists in our vault
@@ -259,7 +260,8 @@ export const FilePreview = () => {
                                                 const text = model.getValueInRange(wikiDec.range);
                                                 const match = /\[\[([^\[\]]+)\]\]/.exec(text);
                                                 if (match) {
-                                                    const target = match[1];
+                                                    const rawContent = match[1];
+                                                    const target = rawContent.split('|')[0];
                                                     const targetWithExt = target.endsWith('.md') ? target : `${target}.md`;
                                                     
                                                     const allFiles = filesRef.current;

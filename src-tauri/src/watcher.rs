@@ -50,7 +50,7 @@ pub fn start_watcher(
     let v_path = vault_path.clone();
 
     thread::spawn(move || {
-        let debounce_duration = Duration::from_millis(300);
+        let debounce_duration = Duration::from_millis(250);
 
         while let Ok(first_event) = rx.recv() {
             let mut events = vec![first_event];
@@ -82,6 +82,10 @@ pub fn start_watcher(
             let mut updated_count = 0;
             let mut modified_files = Vec::new();
             let fts_enabled = db_lock.fts_enabled;
+            
+            let mut to_index_links = Vec::new();
+            let mut to_resolve_pointing_to = Vec::new();
+            let mut to_delete_links = Vec::new();
 
             if let Ok(tx) = db_lock.conn.transaction() {
                 {
@@ -127,14 +131,13 @@ pub fn start_watcher(
 
                             let _ = stmt_insert.execute(params![
                                 id,
-                                relative_path,
+                                &relative_path,
                                 filename,
                                 extension,
                                 last_modified,
                                 is_dir
                             ]);
                             
-                            let (mut fm_tags, mut fm_meta): (Option<String>, Option<String>) = (None, None);
                             let mut content = String::new();
 
                             if !is_dir && (extension.as_deref() == Some("md") || extension.as_deref() == Some("txt")) {
@@ -142,13 +145,10 @@ pub fn start_watcher(
                                 if extension.as_deref() == Some("md") {
                                     let (body, t, m) = crate::indexer::parse_frontmatter(&text);
                                     if t.is_some() || m.is_some() {
-                                        fm_tags = t.clone();
-                                        fm_meta = m.clone();
-                                        
                                         let mut stmt_update_files = tx.prepare_cached(
                                             "UPDATE files SET tags = COALESCE(?1, tags), custom_metadata = COALESCE(?2, custom_metadata) WHERE path = ?3"
                                         ).unwrap();
-                                        let _ = stmt_update_files.execute(params![fm_tags, fm_meta, relative_path]);
+                                        let _ = stmt_update_files.execute(params![t, m, &relative_path]);
                                     }
                                     content = body;
                                 } else {
@@ -159,13 +159,13 @@ pub fn start_watcher(
                             if fts_enabled {
                                 let mut stmt_get = tx.prepare_cached("SELECT id, tags, custom_metadata FROM files WHERE path = ?1").unwrap();
                                 let (actual_id, existing_tags, existing_metadata): (String, Option<String>, Option<String>) = stmt_get
-                                    .query_row(params![relative_path], |row| Ok((row.get(0).unwrap_or_default(), row.get(1).unwrap_or_default(), row.get(2).unwrap_or_default())))
+                                    .query_row(params![&relative_path], |row| Ok((row.get(0).unwrap_or_default(), row.get(1).unwrap_or_default(), row.get(2).unwrap_or_default())))
                                     .unwrap_or((id, None, None));
 
                                 let serialized_metadata = existing_metadata.as_deref().map(crate::indexer::serialize_metadata).unwrap_or_default();
 
                                 let mut stmt_del_fts = tx.prepare_cached("DELETE FROM file_search WHERE path = ?1").unwrap();
-                                let _ = stmt_del_fts.execute(params![relative_path]);
+                                let _ = stmt_del_fts.execute(params![&relative_path]);
 
                                 let mut stmt_fts = tx.prepare_cached(
                                     "INSERT INTO file_search (id, path, filename, content, tags, custom_metadata)
@@ -173,16 +173,21 @@ pub fn start_watcher(
                                 ).unwrap();
                                 let _ = stmt_fts.execute(params![
                                     actual_id,
-                                    relative_path,
+                                    &relative_path,
                                     filename,
-                                    content,
+                                    content.clone(),
                                     existing_tags.unwrap_or_default(),
                                     serialized_metadata
                                 ]);
                             }
 
                             updated_count += 1;
-                            modified_files.push(relative_path);
+                            modified_files.push(relative_path.clone());
+                            
+                            if !is_dir && extension.as_deref() == Some("md") {
+                                to_index_links.push((relative_path.clone(), content));
+                                to_resolve_pointing_to.push(relative_path);
+                            }
                         } else {
                             let _ = stmt_delete.execute(params![&relative_path]);
                             
@@ -192,27 +197,38 @@ pub fn start_watcher(
                             }
 
                             updated_count += 1;
-                            modified_files.push(relative_path);
+                            modified_files.push(relative_path.clone());
+                            to_delete_links.push(relative_path);
                         }
                     }
                 }
                 let _ = tx.commit();
+            };
+            
+            for (path, content) in to_index_links {
+                let _ = crate::indexer::index_file_links(&mut db_lock, &path, &content);
+            }
+            for path in to_resolve_pointing_to {
+                let _ = crate::indexer::resolve_broken_links_pointing_to(&mut db_lock, &path);
+            }
+            for path in to_delete_links {
+                let _ = crate::indexer::handle_file_deletion(&mut db_lock, &path);
+            }
 
-                if updated_count > 0 {
-                    let _ = app_handle.emit(
-                        "vault:sync-complete",
-                        SyncCompletePayload {
-                            count: updated_count,
-                        },
-                    );
-                    let _ = app_handle.emit(
-                        "vault:file-modified",
-                        FileModifiedPayload {
-                            files: modified_files,
-                        },
-                    );
-                }
-            }; // <-- ADDED SEMICOLON HERE
+            if updated_count > 0 {
+                let _ = app_handle.emit(
+                    "vault:sync-complete",
+                    SyncCompletePayload {
+                        count: updated_count,
+                    },
+                );
+                let _ = app_handle.emit(
+                    "vault:file-modified",
+                    FileModifiedPayload {
+                        files: modified_files,
+                    },
+                );
+            }
         }
     });
 
