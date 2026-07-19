@@ -1,0 +1,7 @@
+Generate Architecture-S21-S40.md
+
+based on all architectural changes introduced during Sprints 21–40.
+
+Do not rewrite Architecture-S01-S20.
+
+Only document the new architectural evolution.

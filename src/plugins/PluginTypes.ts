@@ -59,3 +59,30 @@ export interface RuntimePlugin {
     context?: PluginContext;
     disposables?: Disposable[];
 }
+
+export interface AIPromptRequest {
+    model?: string;
+    messages: { role: 'system' | 'user' | 'assistant'; content: string }[];
+    temperature?: number;
+    maxTokens?: number;
+}
+
+export interface AIStreamChunk {
+    text: string;
+    isDone: boolean;
+}
+
+export interface AIPluginAPI {
+    chat(request: AIPromptRequest): Promise<{ content: string }>;
+    complete(prompt: string, model?: string): Promise<string>;
+    stream(request: AIPromptRequest): Promise<{ 
+        onToken: (cb: (chunk: AIStreamChunk) => void) => void,
+        cancel: () => void,
+        next: () => Promise<AIStreamChunk>
+    }>;
+    listModels(): Promise<{ id: string, name: string }[]>;
+    getProvider(): string | null;
+    getCapabilities(): string[];
+    countTokens(text: string): Promise<number>;
+    estimateCost(request: AIPromptRequest): Promise<number>;
+}

@@ -8,8 +8,9 @@ import { ExplorerPanel } from '../components/layout/ExplorerPanel';
 import { SearchPanel } from '../components/layout/SearchPanel';
 import { GeneralSettings } from '../components/layout/GeneralSettings';
 import { VaultSettings } from '../components/layout/VaultSettings';
+import { AISettings } from '../components/layout/AISettings';
 import { PluginManagerUI } from '../components/settings/PluginManager';
-import { Home, Settings as SettingsIcon, Share2, FolderOpen, Search, Plug } from 'lucide-react';
+import { Home, Settings as SettingsIcon, Share2, FolderOpen, Search, Plug, Cpu } from 'lucide-react';
 import { useAppStore } from './store/appStore';
 import { MarkdownViewer } from '../components/editor/MarkdownViewer';
 import { PDFViewer } from '../pdf/PDFViewer';
@@ -128,6 +129,14 @@ export class CoreModuleRegistry {
             icon: React.createElement(FolderOpen, { size: 16 }),
             component: React.createElement(VaultSettings)
         });
+        
+        settingsRegistry.registerPage('core', {
+            id: 'ai-platform',
+            title: 'AI Platform',
+            icon: React.createElement(Cpu, { size: 16 }),
+            component: React.createElement(AISettings)
+        });
+
 
         settingsRegistry.registerPage(coreId, {
             id: 'plugins',

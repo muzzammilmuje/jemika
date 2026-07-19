@@ -7,6 +7,8 @@ import { settingsRegistry, SettingsPage } from "./SettingsRegistry";
 import { Disposable } from "./PluginTypes";
 import { invoke } from "@tauri-apps/api/core";
 import { pdfService } from "../pdf/PDFService";
+import { aiManager } from "../ai/AIManager";
+import { AIPluginAPI, AIPromptRequest } from "./PluginTypes";
 
 export type CommandCallback = () => void | Promise<void>;
 
@@ -103,5 +105,41 @@ export class PluginAPI {
         getDocumentText: (fileId: string) => pdfService.getDocumentText(fileId),
         getPageText: (fileId: string, pageNumber: number) => pdfService.getPageText(fileId, pageNumber),
         getSelection: () => pdfService.getSelection()
+    };
+
+    public ai: AIPluginAPI = {
+        chat: async (request: AIPromptRequest) => {
+            this.checkPerm("ai.chat" as any); // Assuming ai.chat is added to permissions later
+            return await aiManager.chat(request);
+        },
+        complete: async (prompt: string, model?: string) => {
+            this.checkPerm("ai.chat" as any);
+            const activeModel = model || aiManager.getActiveModelId() || '';
+            return await aiManager.complete(prompt, { model: activeModel });
+        },
+        stream: async (request: AIPromptRequest) => {
+            this.checkPerm("ai.chat" as any);
+            const stream = await aiManager.stream(request);
+            return {
+                onToken: stream.onToken.bind(stream),
+                cancel: stream.cancel.bind(stream),
+                next: stream.next.bind(stream)
+            };
+        },
+        listModels: async () => {
+            return await aiManager.listModels();
+        },
+        getProvider: () => {
+            return aiManager.getActiveProviderId();
+        },
+        getCapabilities: () => {
+            return aiManager.getCapabilities();
+        },
+        countTokens: async (text: string) => {
+            return await aiManager.countTokens(text);
+        },
+        estimateCost: async (request: AIPromptRequest) => {
+            return await aiManager.estimateCost(request);
+        }
     };
 }
