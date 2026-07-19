@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useAppStore, FileNode, FileMetadata } from '../../core/store/appStore';
 import { useShallow } from 'zustand/react/shallow';
-import { Search, Folder, FileText, ChevronRight, ChevronDown, Settings, Home } from 'lucide-react';
+import { Search, Folder, FileText, ChevronRight, ChevronDown, Settings, Home, Network } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { useSearchStore } from '../../core/store/searchStore';
 
@@ -391,6 +391,18 @@ export const Sidebar = () => {
                         <span className="text-sm font-medium">Home</span>
                     </div>
                 )}
+                <div 
+                    className="px-4 py-3 cursor-pointer hover:bg-neutral-800 flex items-center gap-3 text-neutral-400 hover:text-purple-400 transition-colors"
+                    onClick={() => {
+                        // In a real flexlayout implementation with dynamic tabs, we would call addTab here.
+                        // For now, it's available in the default layout.
+                        alert("Global Graph is available as a tab in your workspace.");
+                    }}
+                    title="Global Graph"
+                >
+                    <Network size={18} />
+                    <span className="text-sm font-medium">Graph View</span>
+                </div>
                 <div 
                     className="px-4 py-3 cursor-pointer hover:bg-neutral-800 flex items-center gap-3 text-neutral-400 hover:text-neutral-200 transition-colors"
                     onClick={() => setSettingsOpen(true)}

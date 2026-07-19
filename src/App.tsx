@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import "./App.css";
+import "./wikilink.css";
 import { PanelFactory } from "./components/layout/PanelFactory";
 import { SettingsModal } from "./components/layout/SettingsModal";
 import { SearchModal } from "./components/layout/SearchModal";

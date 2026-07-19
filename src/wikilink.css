@@ -1,0 +1,44 @@
+.cm-wikilink {
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    transition: text-decoration-color 0.2s ease, opacity 0.2s ease;
+}
+
+.cm-wikilink:hover {
+    text-decoration-color: currentColor;
+}
+
+.cm-wikilink-resolved {
+    color: #9d72de; /* Obsidian-like purple for links */
+}
+
+.cm-wikilink-unresolved {
+    color: #8c8c8c; /* Dimmed for unresolved */
+    opacity: 0.8;
+}
+
+.cm-wikilink-hover {
+    background-color: #242424;
+    border: 1px solid #333;
+    border-radius: 6px;
+    padding: 12px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+    max-width: 400px;
+    font-family: 'Inter', sans-serif;
+    color: #d4d4d4;
+    z-index: 100;
+}
+
+.cm-wikilink-hover-title {
+    display: block;
+    font-size: 14px;
+    color: #fff;
+    margin-bottom: 8px;
+}
+
+.cm-wikilink-hover-snippet {
+    font-size: 13px;
+    line-height: 1.5;
+    color: #a0a0a0;
+}

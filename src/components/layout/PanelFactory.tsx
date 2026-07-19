@@ -6,6 +6,7 @@ import { ErrorBoundary } from './ErrorBoundary';
 import { FilePreview } from './FilePreview';
 import { MetadataPanel } from './MetadataPanel';
 import { RelationsPanel } from './RelationsPanel';
+import { GraphView } from '../graph/GraphView';
 
 // Initial default layout
 const json = {
@@ -37,6 +38,11 @@ const json = {
             type: 'tab',
             name: 'Editor',
             component: 'editor',
+          },
+          {
+            type: 'tab',
+            name: 'Global Graph',
+            component: 'graph',
           },
         ],
       },
@@ -75,6 +81,8 @@ export function PanelFactory() {
         return <MetadataPanel />;
       case 'relations':
         return <RelationsPanel />;
+      case 'graph':
+        return <GraphView />;
       default:
         return <div>Unknown Component</div>;
     }

@@ -169,6 +169,15 @@ impl Database {
             )?;
         }
 
+        let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version == 6 {
+            // Version 6 -> 7: Add filename index for fast autocomplete
+            conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_files_filename ON files(filename);
+                 PRAGMA user_version = 7;",
+            )?;
+        }
+
         // Just in case we upgraded to 4 previously on a machine with FTS5, but now we don't have it
         if version >= 4 && !fts_enabled {
             println!("Warning: Database expects FTS5 but it is not available.");

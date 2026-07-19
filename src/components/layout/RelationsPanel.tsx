@@ -1,5 +1,6 @@
 import { useAppStore } from '../../core/store/appStore';
 import { Link, ArrowRight, ArrowLeft, Info, FileText } from 'lucide-react';
+import { LocalGraph } from '../graph/LocalGraph';
 
 export const RelationsPanel = () => {
     const { activeFile, fileLinks, setActiveFile } = useAppStore();
@@ -45,6 +46,10 @@ export const RelationsPanel = () => {
                         {activeFile.filename}
                     </p>
                 </div>
+            </div>
+
+            <div className="h-64 border-b border-neutral-800 flex-shrink-0 relative">
+                <LocalGraph />
             </div>
 
             <div className="p-4 overflow-y-auto flex-1">

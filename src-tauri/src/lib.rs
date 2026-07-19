@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use regex::Regex;
 use tauri::{AppHandle, Manager};
 use vault::{create_new_vault, open_vault, VaultMetadata};
 use watcher::{start_watcher, VaultWatcher};
@@ -854,6 +855,135 @@ fn vault_get_graph_data(state: tauri::State<AppState>) -> Result<GraphDataRespon
     Err("Database not initialized".to_string())
 }
 
+
+#[derive(serde::Serialize)]
+pub struct AutocompleteResult {
+    pub path: String,
+    pub filename: String,
+}
+
+#[tauri::command(rename = "vault.autocomplete_links")]
+fn vault_autocomplete_links(state: tauri::State<AppState>, query: String) -> Result<Vec<AutocompleteResult>, String> {
+    let db_arc = state.db.lock().unwrap().clone();
+    if let Some(db) = db_arc {
+        let db_lock = db.lock().unwrap();
+        let mut results = Vec::new();
+        
+        let q_contains = format!("%{}%", query);
+        let q_exact = query.clone();
+        let q_prefix = format!("{}%", query);
+        
+        let mut stmt = db_lock.conn.prepare("
+            SELECT path, filename FROM files 
+            WHERE extension = 'md' AND (filename LIKE ?1 OR path LIKE ?1)
+            ORDER BY 
+                CASE 
+                    WHEN filename = ?2 THEN 1
+                    WHEN filename LIKE ?3 THEN 2
+                    WHEN filename LIKE ?1 THEN 3
+                    ELSE 4
+                END,
+                filename ASC
+            LIMIT 100
+        ").map_err(|e| e.to_string())?;
+
+        let mut rows = stmt.query(rusqlite::params![q_contains, q_exact, q_prefix]).unwrap();
+        while let Ok(Some(row)) = rows.next() {
+            results.push(AutocompleteResult {
+                path: row.get(0).unwrap_or_default(),
+                filename: row.get(1).unwrap_or_default(),
+            });
+        }
+        return Ok(results);
+    }
+    Err("Database not initialized".to_string())
+}
+
+#[derive(serde::Serialize)]
+pub struct PreviewResult {
+    pub metadata: FileMetadata,
+    pub snippet: Option<String>,
+}
+
+#[tauri::command(rename = "vault.get_preview")]
+fn vault_get_preview(state: tauri::State<AppState>, path: String) -> Result<PreviewResult, String> {
+    let meta = vault_get_metadata(state.clone(), path.clone())?;
+    
+    let full_path = resolve_path(&state, &path)?;
+    let mut file = std::fs::File::open(&full_path).map_err(|e| e.to_string())?;
+    use std::io::Read;
+    let mut buffer = [0; 500];
+    let mut snippet = None;
+    if let Ok(n) = file.read(&mut buffer) {
+        if n > 0 {
+            snippet = Some(String::from_utf8_lossy(&buffer[..n]).to_string());
+        }
+    }
+    
+    Ok(PreviewResult {
+        metadata: meta,
+        snippet,
+    })
+}
+
+#[tauri::command(rename = "vault.get_headings")]
+fn vault_get_headings(state: tauri::State<AppState>, path: String) -> Result<Vec<String>, String> {
+    let full_path = resolve_path(&state, &path)?;
+    let file_content = std::fs::read_to_string(&full_path).map_err(|e| e.to_string())?;
+    
+    let mut headings = Vec::new();
+    for line in file_content.lines() {
+        if line.starts_with("# ") { headings.push(line[2..].trim().to_string()); }
+        else if line.starts_with("## ") { headings.push(line[3..].trim().to_string()); }
+        else if line.starts_with("### ") { headings.push(line[4..].trim().to_string()); }
+        else if line.starts_with("#### ") { headings.push(line[5..].trim().to_string()); }
+        else if line.starts_with("##### ") { headings.push(line[6..].trim().to_string()); }
+        else if line.starts_with("###### ") { headings.push(line[7..].trim().to_string()); }
+    }
+    Ok(headings)
+}
+
+#[tauri::command(rename = "vault.create_file_from_link")]
+fn vault_create_file_from_link(state: tauri::State<AppState>, name: String, parent_path: String) -> Result<FileMetadata, String> {
+    let mut actual_parent = parent_path;
+    if actual_parent.ends_with(".md") {
+        if let Some(pos) = actual_parent.rfind('/') {
+            actual_parent = actual_parent[..pos].to_string();
+        } else if let Some(pos) = actual_parent.rfind(r"\") {
+            actual_parent = actual_parent[..pos].to_string();
+        } else {
+            actual_parent = "".to_string();
+        }
+    }
+    let new_path = if actual_parent.is_empty() {
+        format!("{}.md", name)
+    } else {
+        format!("{}/{}.md", actual_parent, name)
+    };
+    
+    vault_create_file(state.clone(), new_path.clone())?;
+    
+    Ok(FileMetadata {
+        id: "".to_string(),
+        path: new_path.clone(),
+        filename: name,
+        extension: Some("md".to_string()),
+        file_size: 0,
+        created_at: None,
+        modified_at: None,
+        mime_type: None,
+        is_hidden: false,
+        is_readonly: false,
+        is_directory: false,
+        tags: None,
+        custom_metadata: None,
+        word_count: Some(0),
+        reading_time: Some(0),
+        link_count: Some(0),
+        snippet: None,
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -864,8 +994,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![
-            vault_read,
+        .invoke_handler(tauri::generate_handler![vault_read,
             vault_write,
             vault_create_dir,
             vault_create_file,
@@ -887,7 +1016,11 @@ pub fn run() {
             vault_update_file_tags,
             vault_update_file_metadata,
             vault_get_file_links,
-            vault_get_graph_data
+            vault_get_graph_data,
+            vault_autocomplete_links,
+            vault_get_preview,
+            vault_get_headings,
+            vault_create_file_from_link
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1,8 +1,15 @@
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { useAppStore } from '../../core/store/appStore';
 import { invoke } from '@tauri-apps/api/core';
-import Editor from '@monaco-editor/react';
 import { FileQuestion, AlertCircle, X } from 'lucide-react';
+import CodeMirror from '@uiw/react-codemirror';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { languages } from '@codemirror/language-data';
+import { EditorView } from '@codemirror/view';
+import { WikiLinkService } from '../../services/WikiLinkService';
+import { wikiLinkExtensions } from '../../editor/WikiLinkExtensions';
+
+const wikiLinkService = new WikiLinkService();
 
 export const FilePreview = () => {
     const { activeFile, openFiles, dirtyFiles, updateFileContent, saveFile, setActiveFile, closeFile, globalConfig } = useAppStore();
@@ -11,77 +18,48 @@ export const FilePreview = () => {
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
-    // To prevent infinite loop between editor onChange and state updates
     const isTypingRef = useRef(false);
     const saveTimerRef = useRef<number | null>(null);
+    const cursorCache = useRef<Record<string, number>>({});
     
-    // Editor refs for monaco decorations
-    const editorRef = useRef<any>(null);
-    const monacoRef = useRef<any>(null);
-    const decorationsCollectionRef = useRef<any>(null);
-    const mouseDownDisposableRef = useRef<any>(null);
-    const filesRef = useRef(useAppStore.getState().files);
-    
-    // Keep files up to date in ref for callbacks
-    const files = useAppStore(state => state.files);
-    useEffect(() => {
-        filesRef.current = files;
-    }, [files]);
-
-    const updateDecorations = useCallback(() => {
-        if (!editorRef.current || !monacoRef.current || activeFile?.extension !== 'md') return;
-        const model = editorRef.current.getModel();
-        if (!model) return;
-
-        const text = model.getValue();
-        const regex = /\[\[([^\[\]]+)\]\]/g;
-        let match;
-        const newDecorations = [];
+    // Extensions memoization
+    const extensions = useMemo(() => {
+        if (!activeFile) return [];
         
-        const findNode = (nodes: any[], targetName: string): any => {
-            for (const n of nodes) {
-                if (n.type !== 'directory' && (n.name === targetName || n.path.endsWith(`/${targetName}`) || n.path.endsWith(`\\${targetName}`))) return n;
-                if (n.children) {
-                    const found = findNode(n.children, targetName);
-                    if (found) return found;
+        const base = [
+            EditorView.lineWrapping,
+            EditorView.theme({
+                "&": {
+                    backgroundColor: "#1e1e1e",
+                    color: "#d4d4d4",
+                    fontSize: "14px",
+                    fontFamily: "'Inter', 'Consolas', monospace"
+                },
+                ".cm-content": {
+                    padding: "16px 0",
+                    caretColor: "#fff"
+                },
+                "&.cm-focused .cm-cursor": {
+                    borderLeftColor: "#fff"
+                },
+                "&.cm-focused .cm-selectionBackground, ::selection": {
+                    backgroundColor: "#3a3d41"
+                },
+                ".cm-gutters": {
+                    backgroundColor: "#1e1e1e",
+                    color: "#858585",
+                    border: "none"
                 }
-            }
-            return null;
-        };
+            }, { dark: true })
+        ];
 
-        while ((match = regex.exec(text)) !== null) {
-            const rawContent = match[1];
-            const linkTarget = rawContent.split('|')[0];
-            const targetWithExt = linkTarget.endsWith('.md') ? linkTarget : `${linkTarget}.md`;
-            
-            // Check if file exists in our vault
-            const exists = !!findNode(filesRef.current, targetWithExt);
-            
-            const startPos = model.getPositionAt(match.index);
-            const endPos = model.getPositionAt(match.index + match[0].length);
-            
-            newDecorations.push({
-                range: new monacoRef.current.Range(startPos.lineNumber, startPos.column, endPos.lineNumber, endPos.column),
-                options: {
-                    inlineClassName: exists ? 'wikilink-resolved' : 'wikilink-unresolved',
-                    hoverMessage: { value: exists ? `Go to ${linkTarget}` : `Create ${linkTarget}` }
-                }
-            });
+        if (activeFile.extension === 'md') {
+            base.push(markdown({ base: markdownLanguage, codeLanguages: languages }));
+            base.push(...wikiLinkExtensions(wikiLinkService, activeFile.path));
         }
-        
-        if (decorationsCollectionRef.current) {
-            decorationsCollectionRef.current.set(newDecorations);
-        } else {
-            decorationsCollectionRef.current = editorRef.current.createDecorationsCollection(newDecorations);
-        }
-    }, [activeFile]);
 
-    useEffect(() => {
-        updateDecorations();
-    }, [content, files, updateDecorations]);
-    
-    // Cursor position caching per file
-    const cursorCache = useRef<Record<string, any>>({});
+        return base;
+    }, [activeFile?.path, activeFile?.extension]);
 
     useEffect(() => {
         if (!activeFile || activeFile.is_directory) return;
@@ -90,14 +68,12 @@ export const FilePreview = () => {
         setLoading(true);
         setError(null);
 
-        // If it's already in dirtyFiles, use that content to prevent flicker and data loss on tab switch
         if (dirtyFiles[activeFile.id] !== undefined) {
             setContent(dirtyFiles[activeFile.id]);
             setLoading(false);
             return;
         }
 
-        // Fetch file content from backend
         invoke<number[]>('vault.get_file', { path: activeFile.path })
             .then(bytes => {
                 if (!isMounted) return;
@@ -113,16 +89,15 @@ export const FilePreview = () => {
             });
 
         return () => { isMounted = false; };
-    }, [activeFile]); // Notice we don't depend on dirtyFiles to avoid re-fetching on every type
+    }, [activeFile]);
 
-    const handleEditorChange = (value: string | undefined) => {
-        if (value === undefined || !activeFile) return;
+    const handleEditorChange = useCallback((value: string) => {
+        if (!activeFile) return;
         isTypingRef.current = true;
         
         setContent(value);
         updateFileContent(activeFile.id, value);
 
-        // Auto-save logic
         if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
         const interval = globalConfig?.auto_save_interval || 1000;
         
@@ -130,7 +105,7 @@ export const FilePreview = () => {
             saveFile(activeFile.id, activeFile.path, value);
             isTypingRef.current = false;
         }, interval);
-    };
+    }, [activeFile, updateFileContent, saveFile, globalConfig?.auto_save_interval]);
 
     const handleManualSave = useCallback(() => {
         if (activeFile && dirtyFiles[activeFile.id] !== undefined) {
@@ -199,7 +174,7 @@ export const FilePreview = () => {
             </div>
 
             {/* Editor Area */}
-            <div className="flex-1 relative">
+            <div className="flex-1 relative overflow-auto custom-scrollbar">
                 {!activeFile ? (
                     <div className="absolute inset-0 flex items-center justify-center text-neutral-500">
                         Select a tab
@@ -219,97 +194,34 @@ export const FilePreview = () => {
                         <p className="text-sm opacity-80 mt-2 font-mono">{error}</p>
                     </div>
                 ) : (
-                    <div className="absolute inset-0">
-                        <Editor
-                            height="100%"
-                            language={activeFile.extension === 'md' ? 'markdown' 
-                                      : activeFile.extension === 'json' ? 'json'
-                                      : (activeFile.extension === 'ts' || activeFile.extension === 'tsx') ? 'typescript'
-                                      : 'plaintext'}
-                            theme="vs-dark"
+                    <div className="absolute inset-0 max-w-4xl mx-auto h-full px-6">
+                        <CodeMirror
                             value={content}
+                            height="100%"
+                            theme="dark"
+                            extensions={extensions}
                             onChange={handleEditorChange}
-                            onMount={(editor, monaco) => {
-                                editorRef.current = editor;
-                                monacoRef.current = monaco;
-                                
-                                // Restore cursor position if cached
-                                const cachedPos = cursorCache.current[activeFile.id];
-                                if (cachedPos) {
-                                    editor.setPosition(cachedPos);
-                                    editor.revealPositionInCenter(cachedPos);
-                                }
-                                
-                                // Cache cursor position on change
-                                editor.onDidChangeCursorPosition((e) => {
-                                    cursorCache.current[activeFile.id] = e.position;
-                                });
-                                
-                                if (mouseDownDisposableRef.current) {
-                                    mouseDownDisposableRef.current.dispose();
-                                }
-                                
-                                mouseDownDisposableRef.current = editor.onMouseDown((e: any) => {
-                                    if (e.target.type === monaco.editor.MouseTargetType.CONTENT_TEXT) {
-                                        if (decorationsCollectionRef.current) {
-                                            const model = editor.getModel();
-                                            if (!model) return;
-                                            const decs = model.getDecorationsInRange(e.target.range);
-                                            const wikiDec = decs?.find((d: any) => d.options.inlineClassName?.startsWith('wikilink'));
-                                            if (wikiDec) {
-                                                const text = model.getValueInRange(wikiDec.range);
-                                                const match = /\[\[([^\[\]]+)\]\]/.exec(text);
-                                                if (match) {
-                                                    const rawContent = match[1];
-                                                    const target = rawContent.split('|')[0];
-                                                    const targetWithExt = target.endsWith('.md') ? target : `${target}.md`;
-                                                    
-                                                    const allFiles = filesRef.current;
-                                                    
-                                                    const findNode = (nodes: any[], targetName: string): any => {
-                                                        for (const n of nodes) {
-                                                            if (n.type !== 'directory' && (n.name === targetName || n.path.endsWith(`/${targetName}`) || n.path.endsWith(`\\${targetName}`))) return n;
-                                                            if (n.children) {
-                                                                const found = findNode(n.children, targetName);
-                                                                if (found) return found;
-                                                            }
-                                                        }
-                                                        return null;
-                                                    };
-                                                    
-                                                    const file = findNode(allFiles, targetWithExt);
-                                                    
-                                                    if (file) {
-                                                        invoke('vault.get_metadata', { path: file.path }).then((metadata: any) => {
-                                                            useAppStore.getState().setActiveFile(metadata);
-                                                        }).catch(err => console.error("Failed to fetch metadata for backlink", err));
-                                                    } else {
-                                                        let parent = "";
-                                                        let name = targetWithExt;
-                                                        if (targetWithExt.includes('/')) {
-                                                            const parts = targetWithExt.split('/');
-                                                            name = parts.pop()!;
-                                                            parent = parts.join('/');
-                                                        }
-                                                        useAppStore.getState().createNode(parent, name, false);
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                });
-                                
-                                updateDecorations();
+                            readOnly={activeFile.is_readonly}
+                            basicSetup={{
+                                lineNumbers: false,
+                                foldGutter: false,
+                                highlightActiveLine: false,
+                                highlightSelectionMatches: true,
+                                autocompletion: true,
+                                dropCursor: true,
+                                crosshairCursor: true,
+                                defaultKeymap: true,
                             }}
-                            options={{
-                                wordWrap: 'on',
-                                minimap: { enabled: false },
-                                fontSize: 14,
-                                lineHeight: 1.6,
-                                padding: { top: 16 },
-                                readOnly: activeFile.is_readonly,
-                                fontFamily: "'Inter', 'Consolas', monospace",
-                                renderWhitespace: 'selection'
+                            onUpdate={(v) => {
+                                if (v.selectionSet && activeFile) {
+                                    cursorCache.current[activeFile.id] = v.state.selection.main.head;
+                                }
+                            }}
+                            onCreateEditor={(view) => {
+                                const pos = cursorCache.current[activeFile.id];
+                                if (pos) {
+                                    view.dispatch({ selection: { anchor: pos, head: pos }, scrollIntoView: true });
+                                }
                             }}
                         />
                     </div>
