@@ -1,18 +1,32 @@
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import { Logger } from '../utils/Logger';
+import { getEventPolicy } from './EventPolicy';
 
-export type EventType = 
-    | 'FileCreated' 
-    | 'FileDeleted' 
-    | 'FileRenamed' 
-    | 'FileModified' 
-    | 'WikiLinkUpdated' 
+// ── Vault filesystem events ─────────────────────────────────────────────────
+type VaultEventType =
+    | 'FileCreated'
+    | 'FileDeleted'
+    | 'FileRenamed'
+    | 'FileModified'
+    | 'WikiLinkUpdated'
     | 'MetadataUpdated';
+
+// ── PDF streaming events (Sprint 23) ───────────────────────────────────────
+// These are pure frontend events – they never cross the Tauri IPC boundary.
+// TauriPDFTransport emits them so the UI (toasts, overlays) can react
+// without polling or window.dispatchEvent hacks.
+export type PDFEventType =
+    | 'pdf:range-request'   // A range was requested from PDF.js
+    | 'pdf:stream-error'    // Rust returned an error for a chunk request
+    | 'pdf:stream-complete'; // The full document was successfully loaded
+
+// ── Combined public type ─────────────────────────────────────────────────────
+export type EventType = VaultEventType | PDFEventType;
 
 export interface AppEvent {
     type: EventType;
     path: string;
-    oldPath?: string; // For renames
+    oldPath?: string; // For rename events
     data?: any;
 }
 
@@ -23,10 +37,13 @@ class EventBusImpl {
     private unlistenTauriFns: UnlistenFn[] = [];
     private isInitialized = false;
 
+    private debounceTimers: Map<string, number> = new Map();
+    private throttleTimers: Map<string, number> = new Map();
+
     async initialize() {
         if (this.isInitialized) return;
-        
-        // Listen to native Tauri events from the Watcher
+
+        // Listen to native Tauri events from the file watcher
         try {
             const unlistenCreate = await listen<any>('vault://file-created', (e) => {
                 this.emit({ type: 'FileCreated', path: e.payload.path });
@@ -61,6 +78,31 @@ class EventBusImpl {
     }
 
     emit(event: AppEvent) {
+        const policy = getEventPolicy(event.type);
+        const eventKey = `${event.type}:${event.path}`;
+
+        if (policy.mode === 'debounce') {
+            const timer = this.debounceTimers.get(eventKey);
+            if (timer) window.clearTimeout(timer);
+
+            this.debounceTimers.set(eventKey, window.setTimeout(() => {
+                this.executeEmit(event);
+                this.debounceTimers.delete(eventKey);
+            }, policy.interval || 300));
+        } else if (policy.mode === 'throttle') {
+            const lastEmit = this.throttleTimers.get(eventKey);
+            const now = Date.now();
+
+            if (!lastEmit || now - lastEmit >= (policy.interval || 300)) {
+                this.throttleTimers.set(eventKey, now);
+                this.executeEmit(event);
+            }
+        } else {
+            this.executeEmit(event);
+        }
+    }
+
+    private executeEmit(event: AppEvent) {
         Logger.debug('EventBus', `Emitting ${event.type}`, event);
         const typeListeners = this.listeners.get(event.type);
         if (typeListeners) {

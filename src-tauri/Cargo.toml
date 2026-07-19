@@ -41,3 +41,6 @@ zip = "8.6.0"
 name = "benchmark"
 path = "src/bin/benchmark.rs"
 
+[dev-dependencies]
+tempfile = "3.27.0"
+

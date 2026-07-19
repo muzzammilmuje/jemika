@@ -1,4 +1,5 @@
 pub mod db;
+pub mod file_stream;
 pub mod global_state;
 pub mod indexer;
 pub mod parser;
@@ -6,6 +7,7 @@ pub mod resolver;
 pub mod vault;
 pub mod watcher;
 pub mod plugin;
+pub mod reconciliation;
 
 use chrono::Utc;
 use db::Database;
@@ -15,7 +17,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use regex::Regex;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use vault::{create_new_vault, open_vault, VaultMetadata};
 use watcher::{start_watcher, VaultWatcher};
 
@@ -40,14 +42,33 @@ fn initialize_vault_systems(app: &AppHandle, path_str: &str) -> Result<(), Strin
 
     let db_arc = Arc::new(Mutex::new(database));
 
-    // Perform initial index in background so we don't block the UI
+    // Reconcile and Index in background so we don't block the UI
     let app_clone = app.clone();
     let db_clone = db_arc.clone();
     let path_buf = path.to_path_buf();
     tauri::async_runtime::spawn(async move {
         if let Ok(mut db_lock) = db_clone.lock() {
-            if let Err(e) = indexer::perform_initial_index(&app_clone, &path_buf, &mut db_lock) {
-                eprintln!("Failed to index vault: {}", e);
+            // Safe Failover: Coba lakukan rekonsiliasi. Jika gagal, log error, app tetap jalan!
+            match reconciliation::reconcile_vault(&mut db_lock.conn, &path_buf) {
+                Ok((added, deleted, modified)) => {
+                    let total_changes = added.len() + deleted.len() + modified.len();
+                    if total_changes > 0 {
+                        println!("Vault reconciled successfully. Added: {}, Deleted: {}, Modified: {}", added.len(), deleted.len(), modified.len());
+                        // Emit event to StartupReconciler.ts (UI)
+                        let _ = app_clone.emit("vault:reconcile-complete", (added.len(), deleted.len(), modified.len()));
+                    } else {
+                        // Jika fingerprints.json kosong (First-run), reconcile_vault menganggap semua file "Added".
+                        // Namun jika vault-nya yang kosong, jalankan fallback:
+                        if !path_buf.join(".zeevault/fingerprints.json").exists() {
+                            if let Err(e) = indexer::perform_initial_index(&app_clone, &path_buf, &mut db_lock) {
+                                eprintln!("Failed to perform initial index: {}", e);
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("WARNING: Reconciler failed to execute: {}. Booting safely with previous index.", e);
+                }
             }
         }
     });
@@ -63,7 +84,7 @@ fn initialize_vault_systems(app: &AppHandle, path_str: &str) -> Result<(), Strin
     Ok(())
 }
 
-fn resolve_path(state: &tauri::State<AppState>, path: &str) -> Result<std::path::PathBuf, String> {
+pub fn resolve_path(state: &tauri::State<AppState>, path: &str) -> Result<std::path::PathBuf, String> {
     let db_arc = state.db.lock().unwrap().clone();
     if let Some(db) = db_arc {
         let db_lock = db.lock().unwrap();
@@ -1152,7 +1173,9 @@ pub fn run() {
             vault_create_file_from_link,
             vault_save_workspace_state,
             vault_load_workspace_state,
-            vault_duplicate_note
+            vault_duplicate_note,
+            file_stream::file_read_chunk,
+            file_stream::file_get_size
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

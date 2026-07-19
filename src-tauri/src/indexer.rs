@@ -290,6 +290,126 @@ pub fn perform_initial_index(
     Ok(())
 }
 
+pub fn index_single_file_tx(
+    tx: &rusqlite::Transaction,
+    vault_path: &Path,
+    relative_path: &str,
+    fts_enabled: bool,
+) -> rusqlite::Result<()> {
+    let full_path = vault_path.join(relative_path);
+    if !full_path.exists() {
+        return Ok(());
+    }
+
+    let is_dir = full_path.is_dir();
+    let filename = full_path.file_name().unwrap_or_default().to_string_lossy().to_string();
+    let extension = full_path.extension().map(|e| e.to_string_lossy().to_string());
+    let metadata = full_path.metadata().ok();
+
+    let file_size = metadata.as_ref().map(|m| m.len() as i64).unwrap_or(0);
+    let is_readonly = metadata.as_ref().map(|m| m.permissions().readonly()).unwrap_or(false);
+    let is_hidden = filename.starts_with('.');
+    let mime_type = if is_dir {
+        "inode/directory".to_string()
+    } else {
+        from_path(&full_path).first_or_octet_stream().to_string()
+    };
+
+    let last_modified: Option<String> = metadata.as_ref().and_then(|m| {
+        m.modified().ok().map(|time| {
+            let datetime: DateTime<Utc> = time.into();
+            datetime.to_rfc3339()
+        })
+    });
+    let created_at: Option<String> = metadata.as_ref().and_then(|m| {
+        m.created().ok().map(|time| {
+            let datetime: DateTime<Utc> = time.into();
+            datetime.to_rfc3339()
+        })
+    });
+
+    let mut word_count = 0;
+    let mut reading_time = 0;
+    let mut fm_tags = None;
+    let mut fm_meta = None;
+
+    let content = if !is_dir && (extension.as_deref() == Some("md") || extension.as_deref() == Some("txt")) {
+        let text = fs::read_to_string(&full_path).unwrap_or_default();
+        if extension.as_deref() == Some("md") {
+            let (body, t, m) = parse_frontmatter(&text);
+            fm_tags = t;
+            fm_meta = m;
+            word_count = body.split_whitespace().count() as i32;
+            reading_time = (word_count as f32 / 200.0).ceil() as i32;
+            body
+        } else {
+            text
+        }
+    } else {
+        String::new()
+    };
+
+    let mut stmt = tx.prepare_cached(
+        "INSERT INTO files (
+            id, path, filename, extension, last_modified, is_directory,
+            file_size, created_at, modified_at, mime_type, is_hidden, is_readonly,
+            word_count, reading_time, link_count, tags, custom_metadata
+         )
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?16)
+         ON CONFLICT(path) DO UPDATE SET 
+            filename = excluded.filename,
+            extension = excluded.extension,
+            last_modified = excluded.last_modified,
+            is_directory = excluded.is_directory,
+            file_size = excluded.file_size,
+            created_at = excluded.created_at,
+            modified_at = excluded.modified_at,
+            mime_type = excluded.mime_type,
+            is_hidden = excluded.is_hidden,
+            is_readonly = excluded.is_readonly,
+            word_count = excluded.word_count,
+            reading_time = excluded.reading_time,
+            tags = COALESCE(excluded.tags, files.tags),
+            custom_metadata = COALESCE(excluded.custom_metadata, files.custom_metadata)"
+    )?;
+
+    let id = Uuid::new_v4().to_string();
+    stmt.execute(params![
+        id, relative_path, filename, extension, last_modified, is_dir,
+        file_size, created_at, last_modified, mime_type, is_hidden, is_readonly,
+        word_count, reading_time, fm_tags, fm_meta
+    ])?;
+
+    if fts_enabled {
+        let mut stmt_get = tx.prepare_cached("SELECT id, tags, custom_metadata FROM files WHERE path = ?1")?;
+        let (actual_id, existing_tags, existing_metadata): (String, Option<String>, Option<String>) = stmt_get
+            .query_row(params![relative_path], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap_or((id, None, None));
+
+        let mut stmt_del_fts = tx.prepare_cached("DELETE FROM file_search WHERE path = ?1")?;
+        stmt_del_fts.execute(params![relative_path])?;
+
+        let final_tags = existing_tags.or(fm_tags);
+        let final_metadata = existing_metadata.or(fm_meta);
+        let serialized_metadata = final_metadata.as_deref().map(serialize_metadata).unwrap_or_default();
+
+        let mut stmt_fts = tx.prepare_cached(
+            "INSERT INTO file_search (id, path, filename, content, tags, custom_metadata)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+        )?;
+        stmt_fts.execute(params![
+            actual_id, relative_path, filename, content.clone(),
+            final_tags.unwrap_or_default(), serialized_metadata
+        ])?;
+    }
+
+    if !is_dir && extension.as_deref() == Some("md") {
+        index_file_links_tx(tx, relative_path, &content)?;
+    }
+
+    Ok(())
+}
+
 pub fn index_file_links(db: &mut Database, source_path: &str, content: &str) -> rusqlite::Result<()> {
     let tx = db.conn.transaction()?;
     index_file_links_tx(&tx, source_path, content)?;

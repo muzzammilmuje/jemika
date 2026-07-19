@@ -16,6 +16,8 @@ import { pluginManager } from "./plugins/PluginManager";
 // Initialize core modules (UI + Commands)
 CoreModuleRegistry.initialize();
 
+import { ToastContainer } from "./components/layout/ToastContainer";
+
 function App() {
   const { activeVault } = useAppStore();
 
@@ -97,6 +99,7 @@ function App() {
       <SearchModal />
       <CommandPaletteModal />
       <QuickOpenModal />
+      <ToastContainer />
     </div>
   );
 }

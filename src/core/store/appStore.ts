@@ -400,6 +400,23 @@ export const useAppStore = create<AppState>((set, get) => ({
             console.log(`Vault files modified:`, event.payload.files);
             get().fetchFiles();
         });
+
+        await listen<[number, number, number]>('vault:reconcile-complete', (event) => {
+            const [added, deleted, modified] = event.payload;
+            console.log(`Vault reconciled: +${added}, -${deleted}, ~${modified}`);
+            
+            // Dynamic import to avoid circular dependency if any
+            import('./uiStore').then(({ useUIStore }) => {
+                useUIStore.getState().addToast({
+                    title: 'Index Updated',
+                    message: `Reconciliation complete: ${added} added, ${deleted} deleted, ${modified} modified.`,
+                    type: 'info',
+                    duration: 5000
+                });
+            });
+            
+            get().fetchFiles();
+        });
     },
 
     fetchFiles: async () => {

@@ -1,0 +1,21 @@
+warning: in the working copy of 'src-tauri/Cargo.lock', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src-tauri/Cargo.toml', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src-tauri/src/indexer.rs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/App.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/core/events/EventBus.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/core/store/appStore.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/pdf/PDFService.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/research/DocumentCacheProvider.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/research/DocumentParser.ts', LF will be replaced by CRLF the next time Git touches it
+ package.json                          |   3 [32m+[m[31m-[m
+ src-tauri/Cargo.lock                  |   1 [32m+[m
+ src-tauri/Cargo.toml                  |   3 [32m+[m
+ src-tauri/src/indexer.rs              | 120 [32m++++++++++++++++++++++++[m
+ src-tauri/src/lib.rs                  |  35 [32m+++++[m[31m--[m
+ src/App.tsx                           |   3 [32m+[m
+ src/core/events/EventBus.ts           |  60 [32m++++++++++[m[31m--[m
+ src/core/store/appStore.ts            |  17 [32m++++[m
+ src/pdf/PDFService.ts                 | 172 [32m++++++++++++++++++++++++[m[31m----------[m
+ src/research/DocumentCacheProvider.ts |   8 [32m+[m[31m-[m
+ src/research/DocumentParser.ts        |  13 [32m+[m[31m--[m
+ 11 files changed, 358 insertions(+), 77 deletions(-)

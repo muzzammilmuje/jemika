@@ -18,11 +18,12 @@ export class DocumentParser {
 
     public async parse(file: FileMetadata): Promise<DocumentModel> {
         const documentId = `doc_${file.id}`;
+        const fingerprint = `${file.file_size}_${file.modified_at || ''}`;
+        const schemaVersion = 1;
         
-        const cached = await this.cache.getDocument(documentId);
-        if (cached && cached.parserVersion === this.parserVersion) {
-            // In a real implementation we would check file modification timestamp 
-            // against the cached version's creation time to invalidate if needed.
+        const cached = await this.cache.getDocument(documentId, fingerprint, this.parserVersion, schemaVersion);
+        if (cached) {
+            // Validated by cache provider already
             return cached;
         }
 
@@ -127,8 +128,8 @@ export class DocumentParser {
 
             const chunks = this.chunkManager.chunkDocument(model);
 
-            await this.cache.saveDocument(model);
-            await this.cache.saveChunks(model.id, chunks);
+            await this.cache.saveDocument(model, fingerprint, this.parserVersion, schemaVersion);
+            await this.cache.saveChunks(model.id, chunks, fingerprint, this.parserVersion, schemaVersion);
 
             pluginEventBus.emit('research:parse-finished', { documentId });
             return model;
