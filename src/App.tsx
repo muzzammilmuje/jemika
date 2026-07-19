@@ -12,6 +12,8 @@ import { useSearchStore } from "./core/store/searchStore";
 import { CommandService } from "./commands/CommandService";
 import { bootstrapExamplePlugin } from "./plugins/PluginBootstrapper";
 
+import { pluginManager } from "./plugins/PluginManager";
+
 // Initialize commands
 CommandService.initialize();
 
@@ -19,8 +21,14 @@ function App() {
   const { activeVault } = useAppStore();
 
   useEffect(() => {
-    bootstrapExamplePlugin();
+    if (activeVault) {
+      bootstrapExamplePlugin().then(() => {
+        pluginManager.loadPlugins();
+      });
+    }
+  }, [activeVault]);
 
+  useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // If we have an active vault, Ctrl+N means New Note. If not, New Vault.
       const state = useAppStore.getState();

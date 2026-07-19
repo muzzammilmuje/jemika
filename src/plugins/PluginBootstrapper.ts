@@ -5,24 +5,26 @@ const rawModules = import.meta.glob('./examples/example-plugin/*.*', { query: '?
 
 export async function bootstrapExamplePlugin() {
     try {
-        // Check if plugins are already initialized (e.g. if the directory exists)
-        // A simple way is to check if the example plugin is in the list
-        const pluginIds: string[] = await invoke("plugin_list");
-        if (pluginIds.includes("example.plugin")) {
+        // Check if plugins are already initialized (e.g. if the directory exists AND has manifest)
+        const manifestExists = await invoke("plugin_read_manifest", { pluginId: "example.plugin" }).catch(() => null);
+        if (manifestExists) {
             return; // Already installed
         }
 
         const files: Record<string, string> = {};
         
+        console.log(`Found ${Object.keys(rawModules).length} files to bootstrap`);
         for (const path in rawModules) {
             const content = (await rawModules[path]()) as string;
             // extract filename from path like './examples/example-plugin/manifest.json'
             const filename = path.split('/').pop();
             if (filename) {
                 files[filename] = content;
+                console.log(`Prepared file: ${filename}`);
             }
         }
         
+        console.log("Sending files to Rust:", Object.keys(files));
         // Push raw files to the rust backend
         await invoke("plugin_install_raw", { 
             pluginId: "example.plugin", 

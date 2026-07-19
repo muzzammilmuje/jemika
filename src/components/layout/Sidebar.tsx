@@ -543,7 +543,7 @@ export const Sidebar = () => {
                             </div>
                             <div 
                                 className="px-4 py-1.5 hover:bg-neutral-700 cursor-pointer text-neutral-200"
-                                onClick={handleDuplicateNode}
+                                onClick={handleDuplicate}
                             >
                                 Duplicate
                             </div>

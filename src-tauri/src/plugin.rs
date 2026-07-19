@@ -3,37 +3,48 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
+use crate::AppState;
+
 #[derive(Serialize, Deserialize, Default)]
 struct PluginsConfig {
     enabled: Vec<String>,
 }
 
-fn get_plugins_dir(app_handle: &tauri::AppHandle) -> Result<PathBuf, String> {
-    // In a real app this would use the vault path or app local data dir
-    // For this implementation, we will use a `.zvault/plugins` directory in the current working directory or a predefined location.
-    // Assuming vault is open, we should probably get it from global state, but for simplicity, let's assume it's in the app data dir.
-    let app_dir = app_handle.path().app_data_dir().map_err(|e| e.to_string())?;
-    let plugins_dir = app_dir.join(".zvault").join("plugins");
-    
-    if !plugins_dir.exists() {
-        fs::create_dir_all(&plugins_dir).map_err(|e| format!("Failed to create plugins dir: {}", e))?;
+fn get_plugins_dir(state: &tauri::State<AppState>) -> Result<PathBuf, String> {
+    let db_arc = state.db.lock().unwrap().clone();
+    if let Some(db) = db_arc {
+        let db_lock = db.lock().unwrap();
+        let plugins_dir = db_lock.vault_path.join(".mujeos").join("plugins");
+        
+        if !plugins_dir.exists() {
+            fs::create_dir_all(&plugins_dir).map_err(|e| format!("Failed to create plugins dir: {}", e))?;
+        }
+        
+        Ok(plugins_dir)
+    } else {
+        Err("Vault not open".to_string())
     }
-    
-    Ok(plugins_dir)
 }
 
-fn get_plugins_config_path(app_handle: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let app_dir = app_handle.path().app_data_dir().map_err(|e| e.to_string())?;
-    let zvault_dir = app_dir.join(".zvault");
-    if !zvault_dir.exists() {
-        fs::create_dir_all(&zvault_dir).map_err(|e| format!("Failed to create .zvault dir: {}", e))?;
+fn get_plugins_config_path(state: &tauri::State<AppState>) -> Result<PathBuf, String> {
+    let db_arc = state.db.lock().unwrap().clone();
+    if let Some(db) = db_arc {
+        let db_lock = db.lock().unwrap();
+        let config_dir = db_lock.vault_path.join(".mujeos");
+        
+        if !config_dir.exists() {
+            fs::create_dir_all(&config_dir).map_err(|e| format!("Failed to create config dir: {}", e))?;
+        }
+        
+        Ok(config_dir.join("plugins.json"))
+    } else {
+        Err("Vault not open".to_string())
     }
-    Ok(zvault_dir.join("plugins.json"))
 }
 
 #[tauri::command]
-pub fn plugin_list(app_handle: tauri::AppHandle) -> Result<Vec<String>, String> {
-    let plugins_dir = get_plugins_dir(&app_handle)?;
+pub fn plugin_list(state: tauri::State<AppState>) -> Result<Vec<String>, String> {
+    let plugins_dir = get_plugins_dir(&state)?;
     let mut plugins = Vec::new();
     
     if let Ok(entries) = fs::read_dir(plugins_dir) {
@@ -50,8 +61,8 @@ pub fn plugin_list(app_handle: tauri::AppHandle) -> Result<Vec<String>, String> 
 }
 
 #[tauri::command]
-pub fn plugin_get_enabled(app_handle: tauri::AppHandle) -> Result<Vec<String>, String> {
-    let config_path = get_plugins_config_path(&app_handle)?;
+pub fn plugin_get_enabled(state: tauri::State<AppState>) -> Result<Vec<String>, String> {
+    let config_path = get_plugins_config_path(&state)?;
     if config_path.exists() {
         let content = fs::read_to_string(config_path).map_err(|e| e.to_string())?;
         let config: PluginsConfig = serde_json::from_str(&content).unwrap_or_default();
@@ -61,8 +72,8 @@ pub fn plugin_get_enabled(app_handle: tauri::AppHandle) -> Result<Vec<String>, S
 }
 
 #[tauri::command]
-pub fn plugin_enable(app_handle: tauri::AppHandle, plugin_id: String) -> Result<(), String> {
-    let config_path = get_plugins_config_path(&app_handle)?;
+pub fn plugin_enable(state: tauri::State<AppState>, plugin_id: String) -> Result<(), String> {
+    let config_path = get_plugins_config_path(&state)?;
     let mut config: PluginsConfig = if config_path.exists() {
         let content = fs::read_to_string(&config_path).unwrap_or_else(|_| "{}".to_string());
         serde_json::from_str(&content).unwrap_or_default()
@@ -79,8 +90,8 @@ pub fn plugin_enable(app_handle: tauri::AppHandle, plugin_id: String) -> Result<
 }
 
 #[tauri::command]
-pub fn plugin_disable(app_handle: tauri::AppHandle, plugin_id: String) -> Result<(), String> {
-    let config_path = get_plugins_config_path(&app_handle)?;
+pub fn plugin_disable(state: tauri::State<AppState>, plugin_id: String) -> Result<(), String> {
+    let config_path = get_plugins_config_path(&state)?;
     if config_path.exists() {
         let content = fs::read_to_string(&config_path).unwrap_or_else(|_| "{}".to_string());
         let mut config: PluginsConfig = serde_json::from_str(&content).unwrap_or_default();
@@ -93,20 +104,20 @@ pub fn plugin_disable(app_handle: tauri::AppHandle, plugin_id: String) -> Result
 }
 
 #[tauri::command]
-pub fn plugin_read_manifest(app_handle: tauri::AppHandle, plugin_id: String) -> Result<String, String> {
+pub fn plugin_read_manifest(state: tauri::State<AppState>, plugin_id: String) -> Result<String, String> {
     // Sanitize plugin_id to prevent directory traversal
     if plugin_id.contains("..") || plugin_id.contains("/") || plugin_id.contains("\\") {
         return Err("Invalid plugin ID".into());
     }
     
-    let plugins_dir = get_plugins_dir(&app_handle)?;
+    let plugins_dir = get_plugins_dir(&state)?;
     let manifest_path = plugins_dir.join(&plugin_id).join("manifest.json");
     
     fs::read_to_string(manifest_path).map_err(|e| format!("Manifest not found for {}: {}", plugin_id, e))
 }
 
 #[tauri::command]
-pub fn plugin_get_entry_url(_app_handle: tauri::AppHandle, plugin_id: String, main_file: String) -> Result<String, String> {
+pub fn plugin_read_entry(state: tauri::State<AppState>, plugin_id: String, main_file: String) -> Result<String, String> {
     if plugin_id.contains("..") || plugin_id.contains("/") || plugin_id.contains("\\") {
         return Err("Invalid plugin ID".into());
     }
@@ -114,21 +125,19 @@ pub fn plugin_get_entry_url(_app_handle: tauri::AppHandle, plugin_id: String, ma
         return Err("Invalid main file".into());
     }
     
-    // In a real app we would use asset:// protocol to load the file securely.
-    // For now, let's assume Vite serves from public dir for dev, or asset:// for prod
-    // We'll just return a path relative to the dev server or local tauri server.
-    // Since we put our built-in plugin in `public/plugins/`, the URL in dev is simply `/plugins/plugin-id/main.js`
+    let plugins_dir = get_plugins_dir(&state)?;
+    let file_path = plugins_dir.join(&plugin_id).join(&main_file);
     
-    Ok(format!("/plugins/{}/{}", plugin_id, main_file))
+    fs::read_to_string(file_path).map_err(|e| format!("Failed to read plugin entry: {}", e))
 }
 
 #[tauri::command]
-pub fn plugin_read_storage(app_handle: tauri::AppHandle, plugin_id: String) -> Result<String, String> {
+pub fn plugin_read_storage(state: tauri::State<AppState>, plugin_id: String) -> Result<String, String> {
     if plugin_id.contains("..") || plugin_id.contains("/") || plugin_id.contains("\\") {
         return Err("Invalid plugin ID".into());
     }
     
-    let plugins_dir = get_plugins_dir(&app_handle)?;
+    let plugins_dir = get_plugins_dir(&state)?;
     let data_path = plugins_dir.join(&plugin_id).join("data.json");
     
     if data_path.exists() {
@@ -139,12 +148,12 @@ pub fn plugin_read_storage(app_handle: tauri::AppHandle, plugin_id: String) -> R
 }
 
 #[tauri::command]
-pub fn plugin_write_storage(app_handle: tauri::AppHandle, plugin_id: String, content: String) -> Result<(), String> {
+pub fn plugin_write_storage(state: tauri::State<AppState>, plugin_id: String, content: String) -> Result<(), String> {
     if plugin_id.contains("..") || plugin_id.contains("/") || plugin_id.contains("\\") {
         return Err("Invalid plugin ID".into());
     }
     
-    let plugins_dir = get_plugins_dir(&app_handle)?;
+    let plugins_dir = get_plugins_dir(&state)?;
     let plugin_dir = plugins_dir.join(&plugin_id);
     
     if !plugin_dir.exists() {
@@ -156,12 +165,12 @@ pub fn plugin_write_storage(app_handle: tauri::AppHandle, plugin_id: String, con
 }
 
 #[tauri::command]
-pub fn plugin_remove(app_handle: tauri::AppHandle, plugin_id: String) -> Result<(), String> {
+pub fn plugin_remove(state: tauri::State<AppState>, plugin_id: String) -> Result<(), String> {
     if plugin_id.contains("..") || plugin_id.contains("/") || plugin_id.contains("\\") {
         return Err("Invalid plugin ID".into());
     }
     
-    let plugins_dir = get_plugins_dir(&app_handle)?;
+    let plugins_dir = get_plugins_dir(&state)?;
     let plugin_dir = plugins_dir.join(&plugin_id);
     
     if plugin_dir.exists() {
@@ -169,18 +178,18 @@ pub fn plugin_remove(app_handle: tauri::AppHandle, plugin_id: String) -> Result<
     }
     
     // Also disable it
-    let _ = plugin_disable(app_handle, plugin_id);
+    let _ = plugin_disable(state, plugin_id);
     
     Ok(())
 }
 
 #[tauri::command]
-pub fn plugin_install_raw(app_handle: tauri::AppHandle, plugin_id: String, files: std::collections::HashMap<String, String>) -> Result<(), String> {
+pub fn plugin_install_raw(state: tauri::State<AppState>, plugin_id: String, files: std::collections::HashMap<String, String>) -> Result<(), String> {
     if plugin_id.contains("..") || plugin_id.contains("/") || plugin_id.contains("\\") {
         return Err("Invalid plugin ID".into());
     }
     
-    let plugins_dir = get_plugins_dir(&app_handle)?;
+    let plugins_dir = get_plugins_dir(&state)?;
     let plugin_dir = plugins_dir.join(&plugin_id);
     
     if !plugin_dir.exists() {
@@ -194,6 +203,20 @@ pub fn plugin_install_raw(app_handle: tauri::AppHandle, plugin_id: String, files
         let file_path = plugin_dir.join(filename);
         fs::write(file_path, content).map_err(|e| e.to_string())?;
     }
+    
+    // Verify installation
+    if !plugin_dir.join("manifest.json").exists() {
+        let _ = fs::remove_dir_all(&plugin_dir);
+        return Err("Plugin installation incomplete: missing manifest.json".into());
+    }
+    if !plugin_dir.join("main.js").exists() {
+        let _ = fs::remove_dir_all(&plugin_dir);
+        return Err("Plugin installation incomplete: missing main.js".into());
+    }
+    
+    println!("--- PLUGIN SYSTEM LOG ---");
+    println!("Plugin {} successfully installed at: {:?}", plugin_id, plugin_dir);
+    println!("-------------------------");
     
     Ok(())
 }

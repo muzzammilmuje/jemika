@@ -1,0 +1,8 @@
+{
+  "id": "example.plugin",
+  "name": "Example Plugin",
+  "version": "1.0.0",
+  "description": "An example plugin to demonstrate the plugin system",
+  "main": "main.js",
+  "permissions": []
+}

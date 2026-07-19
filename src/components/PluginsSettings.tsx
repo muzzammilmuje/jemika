@@ -38,7 +38,7 @@ export const PluginsSettings: React.FC = () => {
                                             <div className="font-medium text-sm">{plugin.manifest.name}</div>
                                             <div className="text-xs text-zinc-500">{plugin.manifest.description}</div>
                                             {plugin.error && (
-                                                <div className="text-xs text-red-500 mt-1">Error: {plugin.error}</div>
+                                                <div className="text-xs text-red-500 mt-1 whitespace-pre-wrap">{plugin.error}</div>
                                             )}
                                         </td>
                                         <td className="px-4 py-3 text-sm text-zinc-600 dark:text-zinc-400">

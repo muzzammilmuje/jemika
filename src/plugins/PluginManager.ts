@@ -53,14 +53,7 @@ export class PluginManager {
             }
         } catch (e: any) {
             console.error(`Failed to install plugin ${pluginId}`, e);
-            const p: RuntimePlugin = {
-                id: pluginId,
-                manifest: {} as any, // fallback
-                state: "error",
-                error: e.message
-            };
-            pluginRegistry.register(p);
-            this.syncStore();
+            // Do not register incomplete or broken plugins on install
         }
     }
 
@@ -91,7 +84,12 @@ export class PluginManager {
         } catch (e: any) {
             console.error(`Failed to enable plugin ${pluginId}`, e);
             plugin.state = "error";
-            plugin.error = e.message;
+            const msg = e.message || String(e);
+            if (msg.includes("Stage:\n")) {
+                 plugin.error = `Plugin Load Failed\n\nPlugin:\n${pluginId}\n\n${msg}`;
+            } else {
+                 plugin.error = `Plugin Load Failed\n\nPlugin:\n${pluginId}\n\nStage:\nLoading entry file\n\nReason:\n${msg}`;
+            }
             this.syncStore();
         }
     }

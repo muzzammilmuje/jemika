@@ -13,33 +13,38 @@ export class PluginLoader {
             this.validateManifest(manifest);
             return manifest;
         } catch (e) {
-            throw new Error(`Failed to load manifest for plugin ${pluginId}: ${e}`);
+            throw new Error(`Failed to load manifest for plugin ${pluginId}:\nManifest path: .mujeos/plugins/${pluginId}/manifest.json\nError: ${e}`);
         }
     }
 
-    /**
-     * Loads the plugin main entry file.
-     * Uses dynamic import from a custom tauri protocol URL or absolute path, 
-     * assuming Tauri is configured to allow asset:// or we use standard http://localhost
-     */
     public async loadPluginEntry(pluginId: string, mainFile: string): Promise<ZeePlugin> {
         try {
-            // Ask rust for the full path or URL to the plugin main file
-            const pluginUrl = await invoke<string>("plugin_get_entry_url", { pluginId, mainFile });
+            // Read raw source code via Tauri
+            const sourceCode = await invoke<string>("plugin_read_entry", { pluginId, mainFile });
             
-            // Note: In Vite/Tauri, loading arbitrary files outside the bundle requires the URL 
-            // to be fetchable by the webview. We'll assume the URL returned is valid (e.g., asset:// protocol)
-            const module = await import(/* @vite-ignore */ pluginUrl);
+            // Create a Blob containing the module source
+            const blob = new Blob([sourceCode], { type: 'text/javascript' });
+            const url = URL.createObjectURL(blob);
+            
+            let module;
+            try {
+                // Dynamically import from the local blob URL
+                module = await import(/* @vite-ignore */ url);
+            } finally {
+                // Always clean up the object URL to avoid memory leaks
+                URL.revokeObjectURL(url);
+            }
             
             if (!module.default) {
-                throw new Error(`Plugin ${pluginId} must export a default class or object.`);
+                throw new Error(`Plugin ${pluginId} must export a default object.`);
             }
 
             const PluginClass = module.default;
-            return new PluginClass() as ZeePlugin;
+            return (typeof PluginClass === 'function' ? new PluginClass() : PluginClass) as ZeePlugin;
             
-        } catch (e) {
-            throw new Error(`Failed to load plugin entry for ${pluginId}: ${e}`);
+        } catch (e: any) {
+            // Include stage in error so PluginManager logs it correctly
+            throw new Error(`Stage:\nLoading entry file\n\nReason:\n${e.message || e}`);
         }
     }
 

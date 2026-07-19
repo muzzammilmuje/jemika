@@ -1163,7 +1163,7 @@ pub fn run() {
                 plugin::plugin_enable,
                 plugin::plugin_disable,
                 plugin::plugin_read_manifest,
-                plugin::plugin_get_entry_url,
+                plugin::plugin_read_entry,
                 plugin::plugin_read_storage,
                 plugin::plugin_write_storage,
                 plugin::plugin_remove,
