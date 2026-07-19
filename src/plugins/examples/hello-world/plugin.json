@@ -1,0 +1,9 @@
+{
+  "id": "hello-world",
+  "name": "Hello World",
+  "version": "1.0.0",
+  "description": "A sample plugin that registers a command and logs a message.",
+  "author": "ZeeVault",
+  "main": "index.js",
+  "permissions": []
+}

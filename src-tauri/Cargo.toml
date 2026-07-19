@@ -4,6 +4,7 @@ version = "0.2.1-alpha"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
+default-run = "zeevault"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -33,4 +34,9 @@ crossbeam-channel = "0.5.16"
 walkdir = "2.5.0"
 mime_guess = "2.0.4"
 regex = "1.13.1"
+
+
+[[bin]]
+name = "benchmark"
+path = "src/bin/benchmark.rs"
 

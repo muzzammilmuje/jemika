@@ -5,9 +5,9 @@ export const EditorStatusBar = () => {
 
     if (!activeFile) return null;
 
-    const words = activeFile.word_count || 0;
+    const words = (activeFile as any).word_count || 0;
     const chars = activeFile.file_size || 0; // rough approximation or we can count from actual content, but metadata is fine for now
-    const readTime = activeFile.reading_time || 0;
+    const readTime = (activeFile as any).reading_time || 0;
 
     return (
         <div className="flex items-center justify-between px-4 py-1.5 bg-[#151515] border-t border-neutral-800 text-[11px] text-neutral-500 font-medium select-none z-10 shrink-0">

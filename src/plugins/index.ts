@@ -5,6 +5,6 @@ export * from './PluginRegistry';
 export * from './PluginStore';
 export * from './PluginLoader';
 export * from './PluginManager';
-export * from './CommandRegistry';
+
 export * from './PluginEventBus';
 export * from './PluginStorage';

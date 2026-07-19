@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from "react";
 import { commandRegistry, Command } from "../../commands/CommandRegistry";
-import { Search, Command as CmdIcon } from "lucide-react";
+import { Command as CmdIcon } from "lucide-react";
 
 export const CommandPaletteModal = () => {
     const [isOpen, setIsOpen] = useState(false);

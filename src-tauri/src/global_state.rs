@@ -21,6 +21,7 @@ pub struct GlobalConfig {
     pub window_height: f64,
     pub auto_save_interval: u32,
     pub default_new_note_location: String,
+    pub developer_mode: bool,
 }
 
 impl Default for GlobalConfig {
@@ -33,6 +34,7 @@ impl Default for GlobalConfig {
             window_height: 800.0,
             auto_save_interval: 1000,
             default_new_note_location: "/".to_string(),
+            developer_mode: false,
         }
     }
 }

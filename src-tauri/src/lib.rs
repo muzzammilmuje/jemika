@@ -1100,53 +1100,6 @@ fn vault_create_file_from_link(state: tauri::State<AppState>, name: String, pare
     })
 }
 
-#[derive(serde::Serialize)]
-pub struct HealthCheckReport {
-    pub total_files: i32,
-    pub broken_links: i32,
-    pub missing_index: i32,
-    pub orphan_records: i32,
-}
-
-#[tauri::command(rename = "vault.health_check")]
-fn vault_health_check(state: tauri::State<AppState>) -> Result<HealthCheckReport, String> {
-    let db_arc = state.db.lock().unwrap().clone();
-    if let Some(db) = db_arc {
-        let db_lock = db.lock().unwrap();
-        
-        let total_files: i32 = db_lock.conn.query_row("SELECT COUNT(*) FROM files WHERE extension = 'md' OR extension = 'txt'", [], |row| row.get(0)).unwrap_or(0);
-        
-        let broken_links: i32 = db_lock.conn.query_row("
-            SELECT COUNT(*) 
-            FROM file_links fl
-            LEFT JOIN files f ON f.path = fl.target_path OR f.filename = fl.target_title
-            WHERE f.id IS NULL
-        ", [], |row| row.get(0)).unwrap_or(0);
-
-        let missing_index: i32 = db_lock.conn.query_row("
-            SELECT COUNT(*) 
-            FROM files f
-            LEFT JOIN file_search fs ON f.id = fs.id
-            WHERE f.extension = 'md' AND fs.id IS NULL
-        ", [], |row| row.get(0)).unwrap_or(0);
-
-        let orphan_records: i32 = db_lock.conn.query_row("
-            SELECT COUNT(*) 
-            FROM file_links fl
-            LEFT JOIN files f ON f.path = fl.source_path
-            WHERE f.id IS NULL
-        ", [], |row| row.get(0)).unwrap_or(0);
-        
-        return Ok(HealthCheckReport {
-            total_files,
-            broken_links,
-            missing_index,
-            orphan_records,
-        });
-    }
-    Err("Database not initialized".to_string())
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()

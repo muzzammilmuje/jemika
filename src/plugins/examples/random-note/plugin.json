@@ -1,0 +1,9 @@
+{
+  "id": "random-note",
+  "name": "Random Note",
+  "version": "1.0.0",
+  "description": "Opens a random note from your vault.",
+  "author": "ZeeVault",
+  "main": "index.js",
+  "permissions": ["vault.read"]
+}

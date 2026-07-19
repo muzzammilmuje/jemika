@@ -1,4 +1,3 @@
-import { PluginManifest } from "./PluginTypes";
 
 export type SupportedPermission = 
     | "vault.read"

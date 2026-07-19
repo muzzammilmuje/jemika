@@ -9,13 +9,13 @@ import { QuickOpenModal } from "./components/layout/QuickOpenModal";
 import { VaultSelector } from "./components/VaultSelector";
 import { useAppStore } from "./core/store/appStore";
 import { useSearchStore } from "./core/store/searchStore";
-import { CommandService } from "./commands/CommandService";
+import { CoreModuleRegistry } from "./core/CoreModuleRegistry";
 import { bootstrapExamplePlugin } from "./plugins/PluginBootstrapper";
 
 import { pluginManager } from "./plugins/PluginManager";
 
-// Initialize commands
-CommandService.initialize();
+// Initialize core modules (UI + Commands)
+CoreModuleRegistry.initialize();
 
 function App() {
   const { activeVault } = useAppStore();

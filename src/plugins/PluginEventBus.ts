@@ -38,6 +38,18 @@ export class PluginEventBus {
             }
         }
     }
+
+    public unsubscribe(pluginId: string, event: string, callback: EventCallback) {
+        const eventListeners = this.listeners.get(event);
+        if (eventListeners) {
+            for (const sub of eventListeners) {
+                if (sub.pluginId === pluginId && sub.callback === callback) {
+                    eventListeners.delete(sub);
+                    break;
+                }
+            }
+        }
+    }
 }
 
 export const pluginEventBus = new PluginEventBus();

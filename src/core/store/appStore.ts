@@ -18,6 +18,7 @@ export interface GlobalConfig {
     window_height: number;
     default_new_note_location?: string;
     auto_save_interval?: number;
+    developer_mode?: boolean;
 }
 
 export interface VaultMetadata {

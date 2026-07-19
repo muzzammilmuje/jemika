@@ -1,6 +1,8 @@
 import { PluginManifest, ZeePlugin } from "./PluginTypes";
 import { invoke } from "@tauri-apps/api/core";
 
+import { PluginValidator } from "./PluginValidator";
+
 export class PluginLoader {
     /**
      * Reads manifest from a plugin folder path
@@ -9,10 +11,14 @@ export class PluginLoader {
         // We will call our rust backend to read the manifest securely
         try {
             const manifestStr = await invoke<string>("plugin_read_manifest", { pluginId });
-            const manifest: PluginManifest = JSON.parse(manifestStr);
-            this.validateManifest(manifest);
+            const manifest = JSON.parse(manifestStr);
+            PluginValidator.validateManifest(manifest);
             return manifest;
-        } catch (e) {
+        } catch (e: any) {
+            // Re-throw validation errors as is, others wrap nicely
+            if (e.message && e.message.startsWith("Plugin Validation Failed")) {
+                throw e;
+            }
             throw new Error(`Failed to load manifest for plugin ${pluginId}:\nManifest path: .mujeos/plugins/${pluginId}/manifest.json\nError: ${e}`);
         }
     }
@@ -48,13 +54,6 @@ export class PluginLoader {
         }
     }
 
-    private validateManifest(manifest: PluginManifest) {
-        if (!manifest.id || typeof manifest.id !== 'string') throw new Error("Invalid manifest: missing string 'id'");
-        if (!manifest.name || typeof manifest.name !== 'string') throw new Error("Invalid manifest: missing string 'name'");
-        if (!manifest.version || typeof manifest.version !== 'string') throw new Error("Invalid manifest: missing string 'version'");
-        if (!manifest.main || typeof manifest.main !== 'string') throw new Error("Invalid manifest: missing string 'main'");
-        if (!Array.isArray(manifest.permissions)) throw new Error("Invalid manifest: 'permissions' must be an array");
-    }
 }
 
 export const pluginLoader = new PluginLoader();

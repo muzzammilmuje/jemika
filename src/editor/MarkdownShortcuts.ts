@@ -1,5 +1,5 @@
 import { KeyBinding } from "@codemirror/view";
-import { EditorState, Transaction, StateCommand } from "@codemirror/state";
+import { Transaction, StateCommand, EditorSelection } from "@codemirror/state";
 
 // Helper to wrap selection with text
 const wrapSelection = (wrapper: string): StateCommand => {
@@ -16,7 +16,7 @@ const wrapSelection = (wrapper: string): StateCommand => {
                         { from: range.from - wrapper.length, to: range.from, insert: "" },
                         { from: range.to, to: range.to + wrapper.length, insert: "" }
                     ],
-                    range: EditorState.range(range.from - wrapper.length, range.to - wrapper.length)
+                    range: EditorSelection.range(range.from - wrapper.length, range.to - wrapper.length)
                 };
             } else {
                 // Wrap
@@ -25,7 +25,7 @@ const wrapSelection = (wrapper: string): StateCommand => {
                         { from: range.from, insert: wrapper },
                         { from: range.to, insert: wrapper }
                     ],
-                    range: EditorState.range(range.from + wrapper.length, range.to + wrapper.length)
+                    range: EditorSelection.range(range.from + wrapper.length, range.to + wrapper.length)
                 };
             }
         });
@@ -46,7 +46,7 @@ const insertMarkdownLink: StateCommand = ({ state, dispatch }) => {
         const insertText = `[${selectedText}](url)`;
         return {
             changes: { from: range.from, to: range.to, insert: insertText },
-            range: EditorState.range(
+            range: EditorSelection.range(
                 range.from + selectedText.length + 3,
                 range.from + selectedText.length + 6
             ) // Select 'url'
@@ -77,7 +77,7 @@ const toggleList = (prefix: string): StateCommand => {
                 // Remove prefix
                 return {
                     changes: { from: line.from, to: line.from + match[0].length, insert: match[1] },
-                    range: EditorState.range(
+                    range: EditorSelection.range(
                         Math.max(line.from, range.from - match[0].length + match[1].length),
                         Math.max(line.from, range.to - match[0].length + match[1].length)
                     )
@@ -87,7 +87,7 @@ const toggleList = (prefix: string): StateCommand => {
                 const leadingSpace = lineText.match(/^\s*/)?.[0] || "";
                 return {
                     changes: { from: line.from + leadingSpace.length, insert: prefix },
-                    range: EditorState.range(range.from + prefix.length, range.to + prefix.length)
+                    range: EditorSelection.range(range.from + prefix.length, range.to + prefix.length)
                 };
             }
         });

@@ -1,0 +1,9 @@
+{
+  "id": "word-counter",
+  "name": "Word Counter",
+  "version": "1.0.0",
+  "description": "Displays the word count of the current note in the status bar.",
+  "author": "ZeeVault",
+  "main": "index.js",
+  "permissions": ["vault.read"]
+}
