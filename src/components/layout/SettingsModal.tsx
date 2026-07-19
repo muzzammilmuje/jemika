@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { useAppStore } from '../../core/store/appStore';
-import { X, Moon, Sun, Monitor, Trash2, Folder } from 'lucide-react';
+import { X, Moon, Sun, Monitor, Trash2, Folder, Plug } from 'lucide-react';
+import { PluginsSettings } from '../PluginsSettings';
 
 export const SettingsModal: React.FC = () => {
     const { isSettingsOpen, setSettingsOpen, globalConfig, updateGlobalConfig, removeRecentVault } = useAppStore();
-    const [activeTab, setActiveTab] = useState<'general' | 'vaults'>('general');
+    const [activeTab, setActiveTab] = useState<'general' | 'vaults' | 'plugins'>('general');
 
     if (!isSettingsOpen || !globalConfig) return null;
 
@@ -45,6 +46,16 @@ export const SettingsModal: React.FC = () => {
                             }`}
                         >
                             Manage Vaults
+                        </button>
+                        <button
+                            onClick={() => setActiveTab('plugins')}
+                            className={`w-full text-left px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                                activeTab === 'plugins' ? 'bg-blue-500/20 text-blue-400' : 'text-gray-400 hover:bg-white/5 hover:text-gray-200'
+                            }`}
+                        >
+                            <div className="flex items-center gap-2">
+                                <Plug size={16} /> Plugins
+                            </div>
                         </button>
                     </div>
 
@@ -114,6 +125,12 @@ export const SettingsModal: React.FC = () => {
                                         ))}
                                     </div>
                                 </div>
+                            </div>
+                        )}
+
+                        {activeTab === 'plugins' && (
+                            <div className="space-y-6">
+                                <PluginsSettings />
                             </div>
                         )}
                     </div>

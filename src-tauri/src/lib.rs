@@ -5,6 +5,7 @@ pub mod parser;
 pub mod resolver;
 pub mod vault;
 pub mod watcher;
+pub mod plugin;
 
 use chrono::Utc;
 use db::Database;
@@ -1156,7 +1157,18 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![vault_read,
+        .invoke_handler(tauri::generate_handler![
+                plugin::plugin_list,
+                plugin::plugin_get_enabled,
+                plugin::plugin_enable,
+                plugin::plugin_disable,
+                plugin::plugin_read_manifest,
+                plugin::plugin_get_entry_url,
+                plugin::plugin_read_storage,
+                plugin::plugin_write_storage,
+                plugin::plugin_remove,
+                plugin::plugin_install_raw,
+            vault_read,
             vault_write,
             vault_create_dir,
             vault_create_file,
@@ -1185,9 +1197,7 @@ pub fn run() {
             vault_create_file_from_link,
             vault_save_workspace_state,
             vault_load_workspace_state,
-            vault_duplicate_note,
-            vault_batch_delete,
-            vault_health_check
+            vault_duplicate_note
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

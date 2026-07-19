@@ -1,0 +1,11 @@
+{
+    "id": "example.plugin",
+    "name": "Example Plugin",
+    "version": "1.0.0",
+    "description": "An example plugin to demonstrate the ZeeVault Plugin System",
+    "author": "ZeeVault Team",
+    "main": "main.js",
+    "permissions": [
+        "ui.modify"
+    ]
+}
