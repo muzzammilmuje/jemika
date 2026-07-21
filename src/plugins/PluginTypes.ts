@@ -85,6 +85,13 @@ export interface AIPluginAPI {
     getCapabilities(): string[];
     countTokens(text: string): Promise<number>;
     estimateCost(request: AIPromptRequest): Promise<number>;
+    embeddings: EmbeddingsPluginAPI;
+}
+
+export interface EmbeddingsPluginAPI {
+    schedule(chunk: any, documentPath: string, parserVersion: string): Promise<void>;
+    listProviders(): string[];
+    getStatus(): { isProcessing: boolean; pendingChunks: number; completedChunks: number };
 }
 
 export interface ResearchPluginAPI {

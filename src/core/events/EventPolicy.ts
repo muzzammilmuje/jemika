@@ -20,6 +20,13 @@ export const eventPolicies: Record<string, EventPolicy> = {
     // can react without artificial delay.
     'pdf:stream-error':    { mode: 'immediate' },
     'pdf:stream-complete': { mode: 'immediate' },
+
+    // ── Embedding events (Sprint 24) ────────────────────────────────────
+    'embedding:queued':    { mode: 'immediate' },
+    'embedding:started':   { mode: 'immediate' },
+    'embedding:completed': { mode: 'immediate' },
+    'embedding:cancelled': { mode: 'immediate' },
+    'embedding:error':     { mode: 'immediate' },
 };
 
 export function getEventPolicy(eventType: string): EventPolicy {

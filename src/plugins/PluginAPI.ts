@@ -8,6 +8,7 @@ import { Disposable } from "./PluginTypes";
 import { invoke } from "@tauri-apps/api/core";
 import { pdfService } from "../pdf/PDFService";
 import { aiManager } from "../ai/AIManager";
+import { embeddingService } from '../ai/embeddings/EmbeddingService';
 import { AIPluginAPI, AIPromptRequest, ResearchPluginAPI } from "./PluginTypes";
 import { documentParser, documentCache } from "../research/ResearchService";
 
@@ -141,6 +142,23 @@ export class PluginAPI {
         },
         estimateCost: async (request: AIPromptRequest) => {
             return await aiManager.estimateCost(request);
+        },
+        embeddings: {
+            schedule: async (chunk: any, documentPath: string, parserVersion: string) => {
+                await embeddingService.embedChunk(chunk, documentPath, parserVersion);
+            },
+            listProviders: () => {
+                const provider = embeddingService.getActiveProvider();
+                return provider ? [provider.id] : [];
+            },
+            getStatus: () => {
+                const status = embeddingService.getStatus();
+                return {
+                    isProcessing: status.isProcessing,
+                    pendingChunks: status.pendingChunks,
+                    completedChunks: status.completedChunks,
+                };
+            },
         }
     };
 

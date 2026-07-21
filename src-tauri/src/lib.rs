@@ -8,6 +8,7 @@ pub mod vault;
 pub mod watcher;
 pub mod plugin;
 pub mod reconciliation;
+pub mod embedding_storage;
 
 use chrono::Utc;
 use db::Database;
@@ -1175,7 +1176,12 @@ pub fn run() {
             vault_load_workspace_state,
             vault_duplicate_note,
             file_stream::file_read_chunk,
-            file_stream::file_get_size
+            file_stream::file_get_size,
+            embedding_storage::embedding_store,
+            embedding_storage::embedding_get,
+            embedding_storage::embedding_get_by_document,
+            embedding_storage::embedding_delete,
+            embedding_storage::embedding_delete_by_document
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

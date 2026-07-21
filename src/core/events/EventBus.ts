@@ -20,8 +20,16 @@ export type PDFEventType =
     | 'pdf:stream-error'    // Rust returned an error for a chunk request
     | 'pdf:stream-complete'; // The full document was successfully loaded
 
+// ── Embedding events (Sprint 24) ───────────────────────────────────────
+export type EmbeddingEventType =
+    | 'embedding:queued'
+    | 'embedding:started'
+    | 'embedding:completed'
+    | 'embedding:cancelled'
+    | 'embedding:error';
+
 // ── Combined public type ─────────────────────────────────────────────────────
-export type EventType = VaultEventType | PDFEventType;
+export type EventType = VaultEventType | PDFEventType | EmbeddingEventType;
 
 export interface AppEvent {
     type: EventType;

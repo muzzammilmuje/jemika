@@ -212,6 +212,28 @@ impl Database {
             )?;
         }
 
+        let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version == 9 {
+            // Version 9 -> 10: Sprint 24 - Embedding storage for semantic intelligence
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS embeddings (
+                    id TEXT PRIMARY KEY,
+                    chunk_id TEXT NOT NULL,
+                    document_path TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    dimension INTEGER NOT NULL,
+                    vector BLOB NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    UNIQUE(chunk_id, model)
+                );
+                CREATE INDEX IF NOT EXISTS idx_embeddings_chunk ON embeddings(chunk_id);
+                CREATE INDEX IF NOT EXISTS idx_embeddings_document ON embeddings(document_path);
+                CREATE INDEX IF NOT EXISTS idx_embeddings_fingerprint ON embeddings(fingerprint);
+                PRAGMA user_version = 10;",
+            )?;
+        }
+
         // Just in case we upgraded to 4 previously on a machine with FTS5, but now we don't have it
         if version >= 4 && !fts_enabled {
             println!("Warning: Database expects FTS5 but it is not available.");

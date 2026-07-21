@@ -5343,6 +5343,7 @@ version = "0.2.1-alpha"
 dependencies = [
  "chrono",
  "crossbeam-channel",
+ "hex",
  "mime_guess",
  "notify",
  "regex",
@@ -5350,6 +5351,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
